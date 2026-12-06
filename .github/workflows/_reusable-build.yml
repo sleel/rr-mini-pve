@@ -433,6 +433,7 @@ jobs:
           }
           with open('artifacts/build-manifest.json', 'w', encoding='utf-8') as f:
               json.dump(manifest, f, indent=2, ensure_ascii=False)
+              f.write('\n')
           PYEOF
 
           # shellcheck source=/dev/null
@@ -535,7 +536,8 @@ jobs:
           sha256sum -c SHA256SUMS.txt --ignore-missing
 
           # 2. 免解压直接导入引导盘并自动挂为 sata0（默认以 SA6400 + VM 200 + local-lvm 为例，按需替换）
-          BOOT=\$(qm importdisk 200 /root/${SA_ARTIFACT} local-lvm | sed -n "s/.*'\\(.*\\)'.*/\\1/p") \\
+          BOOT=\$(qm importdisk 200 /root/${SA_ARTIFACT} local-lvm \\
+            | awk -F"'" '/successfully imported disk/{print \$2; exit}') \\
             && [ -n "\${BOOT}" ] && qm set 200 --sata0 "\${BOOT},discard=on" --boot order=sata0
 
           # 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
@@ -549,6 +551,14 @@ jobs:
           # Atomic publish: create as draft first, then publish once all assets succeed
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" artifacts/* --clobber
+            EXISTING_ASSETS="$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' || true)"
+            while IFS= read -r ASSET_NAME; do
+              [ -n "${ASSET_NAME}" ] || continue
+              if [ ! -f "artifacts/${ASSET_NAME}" ]; then
+                echo "Pruning stale release asset: ${ASSET_NAME}"
+                gh release delete-asset "${RELEASE_TAG}" "${ASSET_NAME}" --yes
+              fi
+            done <<<"${EXISTING_ASSETS}"
             gh release edit "${RELEASE_TAG}" \
               --title "${TITLE}" \
               --notes-file release-notes.md \

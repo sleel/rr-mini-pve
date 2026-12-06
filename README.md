@@ -5,8 +5,8 @@
 
 | 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.qcow2` 下载大小（免解压） | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
 |---|---|---|---|---|---|
-| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~820–860 MiB / **~490–530 MiB** | ~470–515 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
-| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~214 MiB / **~100–120 MiB** | ~90–105 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
+| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~860–910 MiB / **~490–530 MiB** | ~470–515 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
+| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~200–220 MiB / **~100–120 MiB** | ~90–105 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
 | *对比：官方全量 RR* | *—* | *3.5–3.6 GB / **~2.0–3.0 GB*** | *~1.2 GB* | *完整支持* | *完整保留* |
 
 两条生产线均并行构建 2 个机型：
@@ -58,7 +58,7 @@ cd rr-mini-pve
 - **Build Mini Direct-Boot DSM Loaders (PVE)**（产出 `mini-rr-*`）
 
 两者的手动参数一致：
-- `dsm_version`：默认 `latest`（自动追最新可构建版本；可按需填 `7.3` / `7.2`）
+- `dsm_version`：默认 `latest`（自动追最新可构建版本；可按需填 `7.4` / `7.3` / `7.2`）
 - `rr_tag`：默认 `latest`
 - `force_build`：手动默认 `true`
 - `allow_missing_balloon`：默认 `false`

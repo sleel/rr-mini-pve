@@ -73,11 +73,12 @@ sudo grub-editenv "${WORK_TMP}/m1/boot/grub/rsysenv" set rr_version="DOCKER_RUNN
 echo "dummy-zimage" | sudo tee "${WORK_TMP}/m2/zImage" >/dev/null
 echo "dummy-rd" | sudo tee "${WORK_TMP}/m2/rd.gz" >/dev/null
 
-# Core payloads + synthetic future RR3 top-level dir + transient dl/ cache
+# Core payloads + AddTips branding + synthetic future RR3 top-level dir + transient dl/ cache
 sudo dd if=/dev/zero of="${WORK_TMP}/m3/zImage-dsm" bs=1M count=8 status=none
 sudo dd if=/dev/zero of="${WORK_TMP}/m3/initrd-dsm" bs=1M count=24 status=none
 sudo dd if=/dev/zero of="${WORK_TMP}/m3/bzImage-rr" bs=1M count=10 status=none
 sudo dd if=/dev/zero of="${WORK_TMP}/m3/initrd-rr" bs=1M count=20 status=none
+echo "rr-mini-pve unit test tips" | sudo tee "${WORK_TMP}/m3/AddTips" >/dev/null
 sudo mkdir -p "${WORK_TMP}/m3/future_dir" "${WORK_TMP}/m3/dl"
 echo "future-data" | sudo tee "${WORK_TMP}/m3/future_dir/data.bin" >/dev/null
 echo "root-secret" | sudo tee "${WORK_TMP}/m3/future_dir/secret.key" >/dev/null
@@ -85,7 +86,7 @@ sudo chmod 0600 "${WORK_TMP}/m3/future_dir/secret.key"
 echo "cache-junk" | sudo tee "${WORK_TMP}/m3/dl/cached.pat" >/dev/null
 
 # Multi-platform trees to verify single-platform filtering (incl. geminilake vs geminilakenk) & dynamic system:true addons
-sudo mkdir -p "${WORK_TMP}/m3"/{lkms,modules,cks,addons/vmtools,addons/redpill,addons/future_sys,addons/unusedaddon}
+sudo mkdir -p "${WORK_TMP}/m3"/{lkms,modules,cks,addons/vmtools,addons/hdddb,addons/redpill,addons/future_sys,addons/unusedaddon}
 echo "1.0" | sudo tee "${WORK_TMP}/m3/lkms/VERSION" "${WORK_TMP}/m3/modules/VERSION" "${WORK_TMP}/m3/cks/VERSION" "${WORK_TMP}/m3/addons/VERSION" >/dev/null
 echo "dummy" | sudo tee \
   "${WORK_TMP}/m3/lkms/rp-epyc7002-7.4-5.10.55-prod.ko.gz" \
@@ -105,6 +106,7 @@ echo "dummy" | sudo tee \
   "${WORK_TMP}/m3/addons/vmtools/geminilake-7.4.tgz" \
   "${WORK_TMP}/m3/addons/vmtools/geminilakenk-7.4.tgz" \
   "${WORK_TMP}/m3/addons/vmtools/apollolake-7.4.tgz" \
+  "${WORK_TMP}/m3/addons/hdddb/all.tgz" \
   "${WORK_TMP}/m3/addons/redpill/all.tgz" \
   "${WORK_TMP}/m3/addons/future_sys/all.tgz" \
   "${WORK_TMP}/m3/addons/unusedaddon/all.tgz" >/dev/null
@@ -131,9 +133,10 @@ KVER='${kver}'
 KVER_MAJOR='${kmajor}'
 KERNEL='${kernel}'
 LKM='prod'
-ADDONS_LIST='acpid,vmtools'
+ADDONS_LIST='acpid,vmtools,hdddb'
 SATADOM='2'
-DSM_CMDLINE_BASE='HddHotplug=1 mev=kvm root=/dev/md0 syno_hw_version=${model} vid=0x46f4 pid=0x0001${extra_cmd}'
+VIRTIO_BALLOON_STATUS='module (virtio_balloon.ko in initrd-dsm)'
+DSM_CMDLINE_BASE='HddHotplug=1 mev=kvm nomodeset video=efifb:off root=/dev/md0 syno_hw_version=${model} vid=0x46f4 pid=0x0001${extra_cmd}'
 EOF
 }
 
@@ -155,6 +158,11 @@ test_mini_case() {
   [ ! -e "${WORK_TMP}/c3/initrd-rr" ] || { echo "FAIL: initrd-rr leaked into mini!" >&2; exit 1; }
   [ -s "${WORK_TMP}/c3/zImage-dsm" ]
   [ -s "${WORK_TMP}/c3/initrd-dsm" ]
+  grep -q 'rr-mini-pve (Mini Direct-Boot)' "${WORK_TMP}/c1/boot/grub/grub.cfg"
+  grep -q 'nomodeset' "${WORK_TMP}/c1/boot/grub/grub.cfg"
+  grep -q 'video=efifb:off' "${WORK_TMP}/c1/boot/grub/grub.cfg"
+  grep -q 'terminal_output gfxterm' "${WORK_TMP}/c1/boot/grub/grub.cfg"
+  ! grep -q 'terminal_output --append gfxterm' "${WORK_TMP}/c1/boot/grub/grub.cfg" || { echo "FAIL: duplicate serial terminal_output in mini grub.cfg!" >&2; exit 1; }
 
   if [ "${kmajor}" -lt 5 ]; then
     grep -q 'synoboot_satadom=2' "${WORK_TMP}/c1/boot/grub/grub.cfg"
@@ -191,7 +199,7 @@ test_buildroot_case() {
   [ ! -e "${WORK_TMP}/c3/lkms/rp-apollolake-7.4-4.4.302-prod.ko.gz" ] || { echo "FAIL: foreign LKM leaked!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/lkms/rp-geminilakenk-7.4-5.10.55-prod.ko.gz" ] || { echo "FAIL: geminilakenk LKM leaked!" >&2; exit 1; }
   [ ! -d "${WORK_TMP}/c3/addons/unusedaddon" ] || { echo "FAIL: unused addon leaked!" >&2; exit 1; }
-  [ -d "${WORK_TMP}/c3/addons/vmtools" ] && [ -d "${WORK_TMP}/c3/addons/redpill" ] && [ -d "${WORK_TMP}/c3/addons/future_sys" ]
+  [ -d "${WORK_TMP}/c3/addons/vmtools" ] && [ -d "${WORK_TMP}/c3/addons/hdddb" ] && [ -d "${WORK_TMP}/c3/addons/redpill" ] && [ -d "${WORK_TMP}/c3/addons/future_sys" ]
   [ ! -e "${WORK_TMP}/c3/addons/vmtools/apollolake-7.4.tgz" ] || { echo "FAIL: foreign addon tgz leaked!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/addons/vmtools/geminilakenk-7.4.tgz" ] || { echo "FAIL: geminilakenk addon tgz leaked!" >&2; exit 1; }
 
@@ -205,23 +213,26 @@ test_buildroot_case() {
     [ ! -e "${WORK_TMP}/c3/cks/bzImage-epyc7002-7.4-5.10.55.gz" ]
   fi
 
-  # Verify whole-tree preservation of unknown future RR3 dirs (incl. 0600 root files) & exclusion of dl/ cache
+  # Verify whole-tree preservation of AddTips & unknown future RR3 dirs (incl. 0600 root files) & exclusion of dl/ cache
+  [ -s "${WORK_TMP}/c3/AddTips" ] || { echo "FAIL: AddTips dropped!" >&2; exit 1; }
   [ -s "${WORK_TMP}/c3/future_dir/data.bin" ] || { echo "FAIL: future_dir dropped!" >&2; exit 1; }
   sudo test -s "${WORK_TMP}/c3/future_dir/secret.key" || { echo "FAIL: 0600 root file dropped!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/dl" ] || { echo "FAIL: dl/ cache leaked!" >&2; exit 1; }
 
-  # Verify stale CI Docker rsysenv is replaced with clean branded PVE rsysenv, grub.cfg branded, grubenv pre-seeded, & >= 200 MiB RR3 free space
+  # Verify stale CI Docker rsysenv is replaced with clean branded PVE rsysenv, grub.cfg branded, grubenv pre-seeded, & >= 256 MiB RR3 free space
   ! grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q 'DOCKER_RUNNER_STALE_MARKER' || { echo "FAIL: stale Docker rsysenv leaked!" >&2; exit 1; }
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^sys_mev=kvm$'
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^rr_booting=Boot Type: \[UEFI\] \[SATA DoM\] | PVE KVM$'
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q 'rr-mini-pve'
   grep -q 'rr-mini-pve (Buildroot)' "${WORK_TMP}/c1/boot/grub/grub.cfg"
   grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q '^next_entry=direct$'
+  grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q 'nomodeset'
+  grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q 'video=efifb:off'
   if [ "${kmajor}" -lt 5 ]; then
     ! grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q 'synoboot_satadom=.*synoboot_satadom=' || { echo "FAIL: duplicate synoboot_satadom in grubenv!" >&2; exit 1; }
   fi
   FREE_MB="$(df -m "${WORK_TMP}/c3" | awk 'NR==2 {print $4}')"
-  [ "${FREE_MB}" -ge 200 ] || { echo "FAIL: RR3 free space too small (${FREE_MB} MiB)" >&2; exit 1; }
+  [ "${FREE_MB}" -ge 256 ] || { echo "FAIL: RR3 free space too small (${FREE_MB} MiB)" >&2; exit 1; }
 
   sudo umount "${WORK_TMP}/c1" "${WORK_TMP}/c3"
   sudo losetup -d "${LOOP_CHK}"; LOOP_CHK=""

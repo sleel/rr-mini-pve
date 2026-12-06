@@ -151,7 +151,7 @@ if [ "${TARGET_DSM_VERSION}" = "latest" ]; then
       echo "  -> Skipping DSM ${V}: no custom kernel (rr-cks) found for ${PLATFORM}-${V}"
       continue
     fi
-    PAT_VER="$(get_latest_pat_ver "${V}" 2>/dev/null || true)"
+    PAT_VER="$(get_latest_pat_ver "${V}" || true)"
     if [ -z "${PAT_VER}" ]; then
       echo "  -> Skipping DSM ${V}: no downloadable Synology PAT found yet"
       continue
@@ -167,7 +167,7 @@ else
   if [ "${TARGET_KERNEL}" = "custom" ] && ! has_cks_for_ver "${SELECTED_VER}"; then
     die "Requested custom kernel for ${MODEL} DSM ${SELECTED_VER}, but matching CKs files are missing in ${CKS_PATH}"
   fi
-  SELECTED_PAT_VER="$(get_latest_pat_ver "${SELECTED_VER}" 2>/dev/null || true)"
+  SELECTED_PAT_VER="$(get_latest_pat_ver "${SELECTED_VER}" || true)"
   [ -n "${SELECTED_PAT_VER}" ] || die "No downloadable Synology PAT found for ${MODEL} DSM ${SELECTED_VER}"
   echo "Resolved pinned DSM ${SELECTED_VER} -> PAT ${SELECTED_PAT_VER}"
 fi
@@ -194,7 +194,12 @@ if [ "${TARGET_KERNEL}" = "custom" ] && [ "${ACTUAL_KERNEL}" != "custom" ]; then
   die "Expected kernel=custom for ${MODEL} DSM ${SELECTED_VER}, but RR fell back to kernel=${ACTUAL_KERNEL}"
 fi
 
-# Re-assert minimal PVE flags after reconfiguringV
+# Re-assert minimal PVE flags & mandatory addons after reconfiguringV
+initConfigKey "addons.vmtools" "" "${USER_CONFIG_FILE}"
+initConfigKey "addons.hdddb" "" "${USER_CONFIG_FILE}"
+if [ "${LOADER_EDITION}" = "mini" ]; then
+  deleteConfigKey "addons.reboottoloader" "${USER_CONFIG_FILE}" || true
+fi
 writeConfigKey "rd-compressed" "true" "${USER_CONFIG_FILE}"
 writeConfigKey "directboot" "true" "${USER_CONFIG_FILE}"
 writeConfigKey "dsmlogo" "true" "${USER_CONFIG_FILE}"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Repacks a compiled RR image (after upstream `menu.sh onePlatform` + `boot.sh`) into a compact
-# single-platform Buildroot image (~640-800 MiB virtual, ~320-450 MiB actual on PVE local-lvm).
+# single-platform Buildroot image (~860-910 MiB virtual, ~490-530 MiB actual on PVE local-lvm).
 # Preserves ALL upstream RR3 top-level files/dirs (excluding dl/lost+found) and writes a clean PVE rsysenv,
 # applying only two targeted space trims: dropping the inactive kernel tree and disabled non-system addons.
 
@@ -160,9 +160,10 @@ echo "Staged single-platform RR3 breakdown:"
 sudo du -sh "${STAGE}"/* 2>/dev/null || true
 
 STAGE_MB="$(sudo du -sm "${STAGE}" | awk '{print $1}')"
-# Reserve >= 256 MiB free space so RR menu.sh make (SIZE=256 check) & DSM Update X repatch always succeed.
+# Reserve >= 256 MiB usable `df` free space (+48 MiB ext4 inode/journal overhead -> +304 MiB raw)
+# so RR menu.sh make (SIZE=256 check) & DSM Update X repatch always succeed.
 # Empty sectors remain zeroed -> 0 MiB physical cost on PVE local-lvm thin storage.
-RAW_P3_MB=$((STAGE_MB + 256))
+RAW_P3_MB=$((STAGE_MB + 304))
 P3_MB=$((((RAW_P3_MB + 15) / 16) * 16))
 [ "${P3_MB}" -lt 512 ] && P3_MB=512
 
@@ -191,7 +192,7 @@ sudo mount "${LOOP_DST}p1" "${WORK_TMP}/dst_p1"
 sudo mount "${LOOP_DST}p2" "${WORK_TMP}/dst_p2"
 sudo mount "${LOOP_DST}p3" "${WORK_TMP}/dst_p3"
 
-# P1 (RR1, FAT32): Keep official RR GRUB, rsysenv & grubenv produced by upstream boot.sh
+# P1 (RR1, FAT32): Copy official RR GRUB/EFI files from src_p1, then customize grub.cfg banner, grubenv & rsysenv below
 sudo find "${WORK_TMP}/dst_p1" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 sudo cp -rf "${WORK_TMP}/src_p1/." "${WORK_TMP}/dst_p1/"
 
@@ -212,8 +213,8 @@ if [ "${KVER_MAJOR:-4}" -lt 5 ]; then
   FINAL_CMDLINE="${FINAL_CMDLINE} dom_szmax=${DOM_SZMAX}"
 fi
 
-# Enforce GRUB grubenv 1024-byte ceiling before writing
-if [ "${#FINAL_CMDLINE}" -gt 900 ]; then
+# Enforce GRUB grubenv 1024-byte ceiling before writing (leaving margin for next_entry + linux_gfx_mode)
+if [ "${#FINAL_CMDLINE}" -gt 880 ]; then
   echo "ERROR: FINAL_CMDLINE length (${#FINAL_CMDLINE}) exceeds safe grubenv 1024-byte budget" >&2
   exit 1
 fi
@@ -274,6 +275,9 @@ sudo mount -o ro "${LOOP_VER}p3" "${WORK_TMP}/ver_p3"
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^next_entry=direct$'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^linux_gfx_mode=keep$'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'mev=kvm'
+grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'nomodeset'
+grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'video=efifb:off'
+grep -q 'rr-mini-pve (Buildroot)' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
 [ -s "${WORK_TMP}/ver_p1/boot/grub/rsysenv" ] || { echo "ERROR: Missing rsysenv on RR1" >&2; exit 1; }
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/rsysenv" list | grep -q '^sys_mev=kvm$'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/rsysenv" list | grep -q 'rr-mini-pve'
@@ -281,12 +285,14 @@ grub-editenv "${WORK_TMP}/ver_p1/boot/grub/rsysenv" list | grep -q 'rr-mini-pve'
   echo "ERROR: Missing UEFI bootloader EFI/BOOT/BOOTX64.EFI on RR1" >&2
   exit 1
 }
-for REQ in bzImage-rr initrd-rr zImage-dsm initrd-dsm; do
+for REQ in bzImage-rr initrd-rr zImage-dsm initrd-dsm AddTips; do
   [ -s "${WORK_TMP}/ver_p3/${REQ}" ] || { echo "ERROR: Missing ${REQ} on RR3" >&2; exit 1; }
 done
 
 echo "Partition 3 usage summary:"
 df -h "${WORK_TMP}/ver_p3"
+FREE_P3_MB="$(df -m "${WORK_TMP}/ver_p3" | awk 'NR==2 {print $4}')"
+[ "${FREE_P3_MB}" -ge 256 ] || { echo "ERROR: RR3 usable free space (${FREE_P3_MB} MiB) is below 256 MiB" >&2; exit 1; }
 
 sudo umount "${WORK_TMP}/ver_p1" "${WORK_TMP}/ver_p2" "${WORK_TMP}/ver_p3"
 sudo losetup -d "${LOOP_VER}"; LOOP_VER=""

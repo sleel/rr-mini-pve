@@ -163,7 +163,9 @@ run_boot_pass \
   "Loading DSM kernel" \
   'Freeing unused kernel|Run /init as init process|START /linuxrc|linuxrc\.syno|Unpacking initramfs|Trying to unpack rootfs'
 
+# Verify rr-mini-pve banner rendered on boot & kernel received full PVE cmdline
 # Case-insensitive match handles both x86 "Command line:" and "Kernel command line:"
+grep -q 'rr-mini-pve' "${LAST_SERIAL_LOG}" || { echo "ERROR: Boot serial output missing rr-mini-pve branding" >&2; exit 1; }
 grep -iq 'command line:.*withefi' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing withefi" >&2; exit 1; }
 grep -iq 'command line:.*mev=kvm' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing mev=kvm" >&2; exit 1; }
 grep -iq 'command line:.*nomodeset' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing nomodeset" >&2; exit 1; }

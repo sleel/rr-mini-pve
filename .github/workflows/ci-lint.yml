@@ -21,11 +21,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Enforce LF line endings on scripts & workflows
+      - name: Enforce LF line endings on scripts, workflows & docs
         run: |
           set -euo pipefail
-          if grep -rn $'\r' scripts/ .github/; then
-            echo "ERROR: CRLF line endings detected in scripts/ or .github/" >&2
+          if grep -rn $'\r' scripts/ .github/ docs/ README.md SECURITY.md; then
+            echo "ERROR: CRLF line endings detected in repository text files" >&2
             exit 1
           fi
 

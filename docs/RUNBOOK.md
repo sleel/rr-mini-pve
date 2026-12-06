@@ -16,7 +16,7 @@
 ### 第 1 步：在 PVE 宿主机 `/root` 下载或上传并校验完整性
 ```bash
 cd /root
-# 示例以 Buildroot SA6400 为例，请按实际 Release 标签与文件名替换
+# 示例以 Buildroot SA6400 为例（如手动上传到 /root，可跳过两条 curl 直接核对校验和）
 TAG="buildroot-rr-26.9.0-dsm-7.4.1-90080"
 FILE="rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2"
 curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/SHA256SUMS.txt"
@@ -26,15 +26,19 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ### 第 2 步：优雅关机并解绑旧引导盘（保留作回滚备份）
 ```bash
+# 若为全新空虚拟机或已关机，可跳过关机与解绑步骤
 qm shutdown 200 --timeout 120
 # 仅从 sata0 分离旧引导盘（会变为 unused0，新盘验收通过前切勿删除！）
 qm set 200 --delete sata0
+qm config 200 | grep '^unused'
 ```
 
 ### 第 3 步：免解压直接导入引导盘（自动识别卷名，及可选挂载 32G `scsi0` 数据盘）并开机
 ```bash
-# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（默认以 VM 200 + local-lvm 为例）
-BOOT=$(qm importdisk 200 "/root/${FILE}" local-lvm | sed -n "s/.*'\(.*\)'.*/\1/p") \
+# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（未设置 FILE 时默认使用 Buildroot SA6400）
+FILE="${FILE:-rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2}"
+BOOT=$(qm importdisk 200 "/root/${FILE}" local-lvm \
+  | awk -F"'" '/successfully imported disk/{print $2; exit}') \
   && [ -n "${BOOT}" ] && qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
 
 # 2. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
@@ -56,8 +60,11 @@ lvs -o lv_name,lv_size,data_percent pve
 ### 第 5 步：快速回滚流程（如遇任何异常）
 ```bash
 qm stop 200
-qm set 200 --delete sata0
-qm set 200 --sata0 local-lvm:vm-200-disk-OLD,discard=on
+# 查看第 2 步保留的旧引导盘卷名（通常为 unused0，如 local-lvm:vm-200-disk-0）
+qm config 200 | grep '^unused'
+# 将 unused0 原子挂回 sata0（原异常盘自动退回 unused，如有多个 unused 盘请按上一步输出手动指定 OLD_BOOT）
+OLD_BOOT=$(qm config 200 | awk '/^unused0:/{print $2}')
+[ -n "${OLD_BOOT}" ] && qm set 200 --sata0 "${OLD_BOOT},discard=on" --boot order=sata0
 qm start 200
 ```
 
@@ -68,7 +75,7 @@ qm start 200
 ### 3.1 验证 PVE 9 内存上报与 `virtio_balloon`（`SA6400 custom`）
 在 PVE 宿主机终端执行：
 ```bash
-pvesh get /nodes/$(hostname)/qemu/200/status/current --output-format json-pretty
+pvesh get "/nodes/$(hostname)/qemu/200/status/current" --output-format json-pretty
 ```
 **PVE 9 + `SA6400 (custom)` 预期健康状态**：
 - `ballooninfo` 中出现有效的 `last_update`（非 0 时间戳）以及 `free_mem`、`total_mem`；
@@ -79,7 +86,7 @@ pvesh get /nodes/$(hostname)/qemu/200/status/current --output-format json-pretty
 ```bash
 ls -ld /sys/bus/virtio/drivers/virtio_balloon
 lsmod | grep -i virtio
-systemctl status qemu-guest-agent || ps aux | grep -i qemu-ga
+ps aux | grep -i '[q]emu-ga'
 ```
 
 ### 3.2 推荐 PVE 虚拟机配置基线

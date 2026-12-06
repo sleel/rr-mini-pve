@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repacks a compiled RR image into a minimal Jun-style direct-boot image (~200-256 MiB)
+# Repacks a compiled RR image into a minimal Jun-style direct-boot image (~195-230 MiB virtual, ~100-120 MiB actual)
 # Keeps MBR GRUB (BIOS+UEFI), RR1 (50 MiB), RR2 (50 MiB), and a freshly sized RR3 with ONLY
 # zImage-dsm + initrd-dsm (+ optional microcode.img) and permanent direct-boot grub.cfg.
 
@@ -163,16 +163,16 @@ function load_video {
   fi
 }
 
-if serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1; then
-  terminal_input --append serial
-  terminal_output --append serial
-fi
-
 if loadfont \${prefix}/fonts/unicode.pf2; then
   set gfxmode=auto
   load_video
   insmod gfxterm
-  terminal_output --append gfxterm
+  terminal_output gfxterm
+fi
+
+if serial --unit=0 --speed=115200 --word=8 --parity=no --stop=1; then
+  terminal_input --append serial
+  terminal_output --append serial
 fi
 
 set color_normal=white/black
@@ -267,6 +267,10 @@ sudo mount -o ro "${LOOP_VER}p2" "${WORK_TMP}/ver_p2"
 sudo mount -o ro "${LOOP_VER}p3" "${WORK_TMP}/ver_p3"
 
 grep -q 'mev=kvm' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
+grep -q 'nomodeset' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
+grep -q 'video=efifb:off' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
+grep -q 'rr-mini-pve (Mini Direct-Boot)' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
+grep -q 'terminal_output gfxterm' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
 grep -q "syno_hw_version=${MODEL}" "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
 if [ "${KVER_MAJOR:-4}" -lt 5 ]; then
   grep -q 'synoboot_satadom=' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
