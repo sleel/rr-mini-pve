@@ -20,6 +20,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+wait_loop_parts() {
+  local dev="$1"
+  sudo udevadm settle --timeout=10 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if [ -b "${dev}p1" ] && [ -b "${dev}p2" ] && [ -b "${dev}p3" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "ERROR: Timed out waiting for loop partition nodes ${dev}p1..p3" >&2
+  return 1
+}
+
 mkdir -p "${WORK_TMP}"/{m1,m2,m3,c1,c3}
 
 echo "=== [Unit Test] Creating synthetic base grub.img (220 MiB) ==="
@@ -35,6 +48,7 @@ start=206848, size=237568, type=83
 EOF
 
 LOOP_DEV="$(sudo losetup -P -f --show "${GRUB_IMG}")"
+wait_loop_parts "${LOOP_DEV}"
 sudo mkfs.vfat -F 32 -n "RR1" "${LOOP_DEV}p1" >/dev/null
 sudo mkfs.ext2 -F -L "RR2" "${LOOP_DEV}p2" >/dev/null
 sudo mkfs.ext4 -F -L "RR3" "${LOOP_DEV}p3" >/dev/null
@@ -46,6 +60,7 @@ echo "=== [Unit Test] Populating synthetic multi-platform source rr.img ==="
 SRC_IMG="${WORK_TMP}/src-rr.img"
 cp "${GRUB_IMG}" "${SRC_IMG}"
 LOOP_DEV="$(sudo losetup -P -f --show "${SRC_IMG}")"
+wait_loop_parts "${LOOP_DEV}"
 sudo mount "${LOOP_DEV}p1" "${WORK_TMP}/m1"
 sudo mount "${LOOP_DEV}p2" "${WORK_TMP}/m2"
 sudo mount "${LOOP_DEV}p3" "${WORK_TMP}/m3"
@@ -132,6 +147,7 @@ test_mini_case() {
   bash "${SCRIPT_DIR}/repack-mini.sh" "${SRC_IMG}" "${WORK_TMP}/grub.img.gz" "${meta}" "${out}"
 
   LOOP_CHK="$(sudo losetup -P -f --show --read-only "${out}")"
+  wait_loop_parts "${LOOP_CHK}"
   sudo mount -o ro "${LOOP_CHK}p1" "${WORK_TMP}/c1"
   sudo mount -o ro "${LOOP_CHK}p3" "${WORK_TMP}/c3"
 
@@ -163,6 +179,7 @@ test_buildroot_case() {
   bash "${SCRIPT_DIR}/repack-buildroot.sh" "${SRC_IMG}" "${WORK_TMP}/grub.img.gz" "${meta}" "${out}"
 
   LOOP_CHK="$(sudo losetup -P -f --show --read-only "${out}")"
+  wait_loop_parts "${LOOP_CHK}"
   sudo mount -o ro "${LOOP_CHK}p1" "${WORK_TMP}/c1"
   sudo mount -o ro "${LOOP_CHK}p3" "${WORK_TMP}/c3"
 

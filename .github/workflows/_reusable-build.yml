@@ -241,6 +241,11 @@ jobs:
 
           LOOPX="$(sudo losetup -P -f --show rr/rr.img)"
           trap 'sudo losetup -d "${LOOPX}" 2>/dev/null || true' EXIT
+          sudo udevadm settle --timeout=10 2>/dev/null || true
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -b "${LOOPX}p1" ] && [ -b "${LOOPX}p2" ] && [ -b "${LOOPX}p3" ] && break
+            sleep 0.2
+          done
 
           # Retry docker pull to guard against transient Docker Hub rate-limit / network blips
           for ATTEMPT in 1 2 3; do

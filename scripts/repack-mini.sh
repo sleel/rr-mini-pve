@@ -35,6 +35,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+wait_loop_parts() {
+  local dev="$1"
+  sudo udevadm settle --timeout=10 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if [ -b "${dev}p1" ] && [ -b "${dev}p2" ] && [ -b "${dev}p3" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "ERROR: Timed out waiting for loop partition nodes ${dev}p1..p3" >&2
+  return 1
+}
+
 mkdir -p "${WORK_TMP}"/{src_p1,src_p2,src_p3,dst_p1,dst_p2,dst_p3,ver_p1,ver_p2,ver_p3}
 
 echo "=== [1/5] Preparing base GRUB MBR image ==="
@@ -52,6 +65,7 @@ echo "Partition 3 start sector: ${P3_START}"
 
 echo "=== [2/5] Mounting source RR image & measuring direct-boot payload ==="
 LOOP_SRC="$(sudo losetup -P -f --show --read-only "${SRC_IMG}")"
+wait_loop_parts "${LOOP_SRC}"
 sudo mount -o ro "${LOOP_SRC}p1" "${WORK_TMP}/src_p1"
 sudo mount -o ro "${LOOP_SRC}p2" "${WORK_TMP}/src_p2"
 sudo mount -o ro "${LOOP_SRC}p3" "${WORK_TMP}/src_p3"
@@ -87,6 +101,7 @@ printf '%s,%s,83\n' "${P3_START}" "${P3_SECTORS}" | sfdisk --no-reread --force -
 
 echo "=== [4/5] Formatting RR3 & populating minimal direct-boot partitions ==="
 LOOP_DST="$(sudo losetup -P -f --show "${OUT_IMG}")"
+wait_loop_parts "${LOOP_DST}"
 
 # Disable newer ext4 features (orphan_file/metadata_csum_seed/64bit) for 100% GRUB2 compatibility
 sudo mkfs.ext4 -F -m 0 -L "RR3" -O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file "${LOOP_DST}p3" \
@@ -226,6 +241,7 @@ sudo losetup -d "${LOOP_DST}"; LOOP_DST=""
 
 echo "=== [5/5] Verifying final image filesystems, UEFI/BIOS boot files & cmdline ==="
 LOOP_VER="$(sudo losetup -P -f --show --read-only "${OUT_IMG}")"
+wait_loop_parts "${LOOP_VER}"
 sudo fsck.vfat -n "${LOOP_VER}p1"
 sudo e2fsck -fn "${LOOP_VER}p2"
 sudo e2fsck -fn "${LOOP_VER}p3"
