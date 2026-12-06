@@ -84,7 +84,7 @@ jobs:
               sleep $((ATTEMPT * 5))
             done
           else
-            RR_TAG="$(echo "${INPUT_RR_TAG}" | sed 's/^[vV]//')"
+            RR_TAG="${INPUT_RR_TAG#[vV]}"
           fi
           [ -n "${RR_TAG}" ] && [ "${RR_TAG}" != "null" ] || { echo "ERROR: Failed to resolve RR_TAG" >&2; exit 1; }
 
