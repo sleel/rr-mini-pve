@@ -168,8 +168,9 @@ echo "=== [4/5] Formatting RR3, copying partitions & updating first-boot directb
 LOOP_DST="$(sudo losetup -P -f --show "${OUT_IMG}")"
 
 # Disable newer ext4 features (orphan_file/metadata_csum_seed/64bit) for 100% GRUB2 compatibility
-sudo mkfs.ext4 -F -L "RR3" -O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file "${LOOP_DST}p3" \
-  || sudo mkfs.ext4 -F -L "RR3" -O ^64bit,^metadata_csum "${LOOP_DST}p3"
+# and set -m 0 (no 5% root-reserved blocks on loader partition) to maximize usable RR3 headroom.
+sudo mkfs.ext4 -F -m 0 -L "RR3" -O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file "${LOOP_DST}p3" \
+  || sudo mkfs.ext4 -F -m 0 -L "RR3" -O ^64bit,^metadata_csum "${LOOP_DST}p3"
 
 sudo mount "${LOOP_DST}p1" "${WORK_TMP}/dst_p1"
 sudo mount "${LOOP_DST}p2" "${WORK_TMP}/dst_p2"

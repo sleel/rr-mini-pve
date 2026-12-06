@@ -268,6 +268,9 @@ jobs:
             -v "${PWD}/scripts/build-in-docker.sh:/opt/rr/build.sh:ro" \
             "wjz304/rr:${RR_TAG}" bash build.sh
 
+          # Reclaim host ownership of files written by root inside the Docker container
+          sudo chown -R "$(id -u):$(id -g)" work
+
       - name: Repack into target edition image
         env:
           EDITION: ${{ needs.check.outputs.edition }}
