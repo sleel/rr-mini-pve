@@ -11,6 +11,10 @@ GRUB_IMG_GZ="${2:?Missing grub.img.gz}"
 META_ENV="${3:?Missing build-meta.env}"
 OUT_IMG="${4:?Missing output .img path}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+source "${SCRIPT_DIR}/lib-common.sh"
+
 # Metadata variables imported from build-meta.env
 # shellcheck source=/dev/null
 # shellcheck disable=SC2154
@@ -34,19 +38,6 @@ cleanup() {
   sudo rm -rf "${WORK_TMP}"
 }
 trap cleanup EXIT
-
-wait_loop_parts() {
-  local dev="$1"
-  sudo udevadm settle --timeout=10 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    if [ -b "${dev}p1" ] && [ -b "${dev}p2" ] && [ -b "${dev}p3" ]; then
-      return 0
-    fi
-    sleep 0.2
-  done
-  echo "ERROR: Timed out waiting for loop partition nodes ${dev}p1..p3" >&2
-  return 1
-}
 
 mkdir -p "${WORK_TMP}"/{src_p1,src_p2,src_p3,dst_p1,dst_p2,dst_p3,ver_p1,ver_p2,ver_p3,stage_p3}
 
@@ -223,15 +214,47 @@ GRUBENV_DST="${WORK_TMP}/dst_p1/boot/grub/grubenv"
 RSYSENV_DST="${WORK_TMP}/dst_p1/boot/grub/rsysenv"
 GRUBCFG_DST="${WORK_TMP}/dst_p1/boot/grub/grub.cfg"
 
-# Inject unmistakable rr-mini-pve banner into GRUB directboot entry (persists across Update X & boot.sh refreshes)
-if [ -f "${GRUBCFG_DST}" ] && grep -q 'echo "RRVersion:' "${GRUBCFG_DST}" && ! grep -q 'rr-mini-pve' "${GRUBCFG_DST}"; then
-  sudo sed -i '/echo "RRVersion:/i\      echo "================================================================"\n      echo " rr-mini-pve (Buildroot) | https://github.com/sleel/rr-mini-pve"\n      echo "================================================================"' "${GRUBCFG_DST}"
-fi
+# Customize GRUB grub.cfg:
+# 1. Set 2s menu timeout (fast boot while keeping a clean window to pick Boot DSM / Configure loader)
+# 2. Permanent direct-boot fallback: default="direct" whenever dsm_cmdline is set (avoids double-reboot
+#    on normal DSM restarts while still honoring next_entry="config"/"boot" from loader-reboot.sh!)
+# 3. Inject unmistakable rr-mini-pve branding banner into the directboot entry
+[ -f "${GRUBCFG_DST}" ] || { echo "ERROR: Missing ${GRUBCFG_DST}" >&2; exit 1; }
+sudo python3 - "${GRUBCFG_DST}" <<'PYEOF'
+import pathlib, re, sys
 
+cfg_path = pathlib.Path(sys.argv[1])
+txt = cfg_path.read_text(encoding="utf-8")
+
+txt, n1 = re.subn(r'^set timeout="[0-9]+"$', 'set timeout="2"', txt, count=1, flags=re.M)
+if n1 != 1:
+    sys.exit("ERROR: Failed to update top-level set timeout in grub.cfg")
+
+txt, _ = re.subn(r'^([ \t]+)set timeout="1"$', r'\1set timeout="2"', txt, count=1, flags=re.M)
+
+default_pat = re.compile(r'^else\n[ \t]+set default="boot"\nfi$', re.M)
+replacement = 'elif [ "${dsm_cmdline}" ]; then\n  set default="direct"\nelse\n  set default="boot"\nfi'
+txt, n2 = default_pat.subn(replacement, txt, count=1)
+if n2 != 1:
+    sys.exit("ERROR: Failed to patch permanent direct-boot default in grub.cfg")
+
+if "rr-mini-pve" not in txt:
+    banner = (
+        '      echo "================================================================"\n'
+        '      echo " rr-mini-pve (Buildroot) | https://github.com/sleel/rr-mini-pve"\n'
+        '      echo "================================================================"\n'
+    )
+    txt, n3 = re.subn(r'^([ \t]*echo "RRVersion:)', banner + r"\1", txt, count=1, flags=re.M)
+    if n3 != 1:
+        sys.exit("ERROR: Failed to inject rr-mini-pve banner into grub.cfg")
+
+cfg_path.write_text(txt, encoding="utf-8", newline="\n")
+PYEOF
+
+# Write clean grubenv with permanent dsm_cmdline & linux_gfx_mode=keep (no one-shot next_entry needed)
 sudo rm -f "${GRUBENV_DST}"
 sudo grub-editenv "${GRUBENV_DST}" create
 sudo grub-editenv "${GRUBENV_DST}" set \
-  next_entry="direct" \
   linux_gfx_mode="keep" \
   dsm_cmdline="${FINAL_CMDLINE}"
 
@@ -272,11 +295,14 @@ sudo mount -o ro "${LOOP_VER}p1" "${WORK_TMP}/ver_p1"
 sudo mount -o ro "${LOOP_VER}p2" "${WORK_TMP}/ver_p2"
 sudo mount -o ro "${LOOP_VER}p3" "${WORK_TMP}/ver_p3"
 
-grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^next_entry=direct$'
+! grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^next_entry=' || { echo "ERROR: Unexpected next_entry in initial grubenv" >&2; exit 1; }
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^linux_gfx_mode=keep$'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'mev=kvm'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'nomodeset'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'video=efifb:off'
+grep -q '^set timeout="2"$' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
+grep -q 'elif \[ "\${dsm_cmdline}" \]; then' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
+grep -q 'set default="direct"' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
 grep -q 'rr-mini-pve (Buildroot)' "${WORK_TMP}/ver_p1/boot/grub/grub.cfg"
 [ -s "${WORK_TMP}/ver_p1/boot/grub/rsysenv" ] || { echo "ERROR: Missing rsysenv on RR1" >&2; exit 1; }
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/rsysenv" list | grep -q '^sys_mev=kvm$'

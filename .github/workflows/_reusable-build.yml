@@ -7,6 +7,11 @@ on:
         description: 'Loader edition: mini (pure direct-boot) or buildroot (single-platform Buildroot)'
         required: true
         type: string
+      target_model:
+        description: 'Target model(s): all, SA6400, or DS920+'
+        required: false
+        default: 'all'
+        type: string
       dsm_version:
         description: 'DSM version (latest or X.Y)'
         required: false
@@ -40,6 +45,8 @@ jobs:
       contents: read
     outputs:
       edition: ${{ steps.resolve.outputs.edition }}
+      target_model: ${{ steps.resolve.outputs.target_model }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
       rr_tag: ${{ steps.resolve.outputs.rr_tag }}
       dsm_version: ${{ steps.resolve.outputs.dsm_version }}
       release_tag: ${{ steps.resolve.outputs.release_tag }}
@@ -52,6 +59,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           INPUT_EDITION: ${{ inputs.edition }}
+          INPUT_TARGET_MODEL: ${{ inputs.target_model || 'all' }}
           INPUT_RR_TAG: ${{ inputs.rr_tag || 'latest' }}
           INPUT_DSM_VER: ${{ inputs.dsm_version || 'latest' }}
           INPUT_FORCE: ${{ inputs.force_build || 'false' }}
@@ -64,6 +72,10 @@ jobs:
             echo "ERROR: Invalid edition='${INPUT_EDITION}'" >&2
             exit 1
           fi
+          if ! [[ "${INPUT_TARGET_MODEL}" =~ ^(all|SA6400|DS920\+)$ ]]; then
+            echo "ERROR: Invalid target_model='${INPUT_TARGET_MODEL}' (expected all, SA6400, or DS920+)" >&2
+            exit 1
+          fi
           if ! [[ "${INPUT_RR_TAG}" =~ ^(latest|[vV]?[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9]+)?)$ ]]; then
             echo "ERROR: Invalid rr_tag='${INPUT_RR_TAG}'" >&2
             exit 1
@@ -72,6 +84,18 @@ jobs:
             echo "ERROR: Invalid dsm_version='${INPUT_DSM_VER}' (expected 'latest' or 'X.Y')" >&2
             exit 1
           fi
+
+          case "${INPUT_TARGET_MODEL}" in
+            all)
+              MATRIX_JSON='{"include":[{"model":"SA6400","slug":"sa6400","kernel":"custom","require_balloon":"true"},{"model":"DS920+","slug":"ds920p","kernel":"official","require_balloon":"false"}]}'
+              ;;
+            SA6400)
+              MATRIX_JSON='{"include":[{"model":"SA6400","slug":"sa6400","kernel":"custom","require_balloon":"true"}]}'
+              ;;
+            DS920+)
+              MATRIX_JSON='{"include":[{"model":"DS920+","slug":"ds920p","kernel":"official","require_balloon":"false"}]}'
+              ;;
+          esac
 
           if [ "${INPUT_RR_TAG}" = "latest" ]; then
             RR_TAG=""
@@ -113,7 +137,11 @@ jobs:
             [ -n "${SA_RAW}" ] && [ -n "${DS_RAW}" ] || { echo "ERROR: Failed to parse SA6400/DS920+ versions from upstream pats.json" >&2; exit 1; }
             SA_TOP="$(format_pat_ver "${SA_RAW}")"
             DS_TOP="$(format_pat_ver "${DS_RAW}")"
-            if [ "${SA_TOP}" = "${DS_TOP}" ]; then
+            if [ "${INPUT_TARGET_MODEL}" = "SA6400" ]; then
+              DSM_TAG="${SA_TOP}"
+            elif [ "${INPUT_TARGET_MODEL}" = "DS920+" ]; then
+              DSM_TAG="${DS_TOP}"
+            elif [ "${SA_TOP}" = "${DS_TOP}" ]; then
               DSM_TAG="${SA_TOP}"
             else
               DSM_TAG="sa-${SA_TOP}_ds-${DS_TOP}"
@@ -138,6 +166,8 @@ jobs:
 
           {
             echo "edition=${INPUT_EDITION}"
+            echo "target_model=${INPUT_TARGET_MODEL}"
+            echo "matrix=${MATRIX_JSON}"
             echo "rr_tag=${RR_TAG}"
             echo "dsm_version=${INPUT_DSM_VER}"
             echo "release_tag=${RELEASE_TAG}"
@@ -166,16 +196,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - model: 'SA6400'
-            slug: 'sa6400'
-            kernel: 'custom'
-            require_balloon: 'true'
-          - model: 'DS920+'
-            slug: 'ds920p'
-            kernel: 'official'
-            require_balloon: 'false'
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -239,13 +260,11 @@ jobs:
             REQUIRE_BALLOON="false"
           fi
 
+          # shellcheck source=/dev/null
+          source scripts/lib-common.sh
           LOOPX="$(sudo losetup -P -f --show rr/rr.img)"
           trap 'sudo losetup -d "${LOOPX}" 2>/dev/null || true' EXIT
-          sudo udevadm settle --timeout=10 2>/dev/null || true
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            [ -b "${LOOPX}p1" ] && [ -b "${LOOPX}p2" ] && [ -b "${LOOPX}p3" ] && break
-            sleep 0.2
-          done
+          wait_loop_parts "${LOOPX}"
 
           # Retry docker pull to guard against transient Docker Hub rate-limit / network blips
           for ATTEMPT in 1 2 3; do
@@ -393,14 +412,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           EDITION: ${{ needs.check.outputs.edition }}
+          TARGET_MODEL: ${{ needs.check.outputs.target_model }}
           RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
           RR_TAG: ${{ needs.check.outputs.rr_tag }}
           BUILD_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          [ -f artifacts/meta-sa6400.env ] || { echo "ERROR: Missing SA6400 metadata" >&2; exit 1; }
-          [ -f artifacts/meta-ds920p.env ] || { echo "ERROR: Missing DS920+ metadata" >&2; exit 1; }
+          META_FILES=()
+          [ -f artifacts/meta-sa6400.env ] && META_FILES+=("artifacts/meta-sa6400.env")
+          [ -f artifacts/meta-ds920p.env ] && META_FILES+=("artifacts/meta-ds920p.env")
+          [ "${#META_FILES[@]}" -gt 0 ] || { echo "ERROR: Missing build metadata in artifacts/" >&2; exit 1; }
 
           (cd artifacts && sha256sum -- *.qcow2 >SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh artifacts/
@@ -420,10 +442,12 @@ jobs:
                       out[k] = toks[0] if toks else ''
               return out
 
-          targets = [load_env('artifacts/meta-sa6400.env'), load_env('artifacts/meta-ds920p.env')]
+          meta_paths = [p for p in ('artifacts/meta-sa6400.env', 'artifacts/meta-ds920p.env') if os.path.isfile(p)]
+          targets = [load_env(p) for p in meta_paths]
           manifest = {
               "schema_version": 1,
               "edition": os.environ["EDITION"],
+              "target_model": os.environ["TARGET_MODEL"],
               "release_tag": os.environ["RELEASE_TAG"],
               "upstream_rr_tag": os.environ["RR_TAG"],
               "built_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -436,25 +460,40 @@ jobs:
               f.write('\n')
           PYEOF
 
-          # shellcheck source=/dev/null
-          # shellcheck disable=SC2154
-          source artifacts/meta-sa6400.env
-          SA_VER="${PRODUCTVER}"
-          SA_FULL="${DSM_FULL_VER}"
-          SA_DOCKER="${DOCKER_DIGEST}"
-          SA_ARTIFACT="${ARTIFACT_FILE}"
+          SA_VER=""
+          SA_FULL=""
+          DS_VER=""
+          DS_FULL=""
+          PRIMARY_MODEL=""
+          PRIMARY_ARTIFACT=""
+          BUILD_DOCKER=""
 
-          # shellcheck source=/dev/null
-          # shellcheck disable=SC2154
-          source artifacts/meta-ds920p.env
-          DS_VER="${PRODUCTVER}"
-          DS_FULL="${DSM_FULL_VER}"
+          if [ -f artifacts/meta-sa6400.env ]; then
+            # shellcheck source=/dev/null
+            # shellcheck disable=SC2154
+            source artifacts/meta-sa6400.env
+            SA_VER="${PRODUCTVER}"
+            SA_FULL="${DSM_FULL_VER}"
+            BUILD_DOCKER="${DOCKER_DIGEST}"
+            PRIMARY_MODEL="${MODEL}"
+            PRIMARY_ARTIFACT="${ARTIFACT_FILE}"
+          fi
+          if [ -f artifacts/meta-ds920p.env ]; then
+            # shellcheck source=/dev/null
+            # shellcheck disable=SC2154
+            source artifacts/meta-ds920p.env
+            DS_VER="${PRODUCTVER}"
+            DS_FULL="${DSM_FULL_VER}"
+            [ -n "${BUILD_DOCKER}" ] || BUILD_DOCKER="${DOCKER_DIGEST}"
+            [ -n "${PRIMARY_MODEL}" ] || PRIMARY_MODEL="${MODEL}"
+            [ -n "${PRIMARY_ARTIFACT}" ] || PRIMARY_ARTIFACT="${ARTIFACT_FILE}"
+          fi
 
           if [ "${EDITION}" = "buildroot" ]; then
             TITLE="RR Buildroot 单平台引导 (${RELEASE_TAG})"
             HEADER="## Proxmox VE 专用 RR 单平台 Buildroot 引导（企业生产版）"
-            EDITION_DESC="单平台精简 Buildroot（默认 \`directboot=true\` 直启，完整支持 DSM \`Update X\` / 小版本在线更新自动重编与 7681 网页菜单）"
-            VERIFY_DESC="分区完整性校验（\`fsck.vfat\` + \`e2fsck\`）+ **双轮 QEMU OVMF UEFI 启动冒烟测试通过（直启 DSM + RR Buildroot）**"
+            EDITION_DESC="单平台精简 Buildroot（GRUB 永久默认 \`direct\` 2 秒一步直启 DSM，免二次重启，完整保留 7681 网页菜单与重编能力）"
+            VERIFY_DESC="分区完整性校验（\`fsck.vfat\` + \`e2fsck\`）+ **双轮 QEMU OVMF UEFI 启动冒烟测试通过（永久直启 DSM + \`loader-reboot\` 进 Buildroot）**"
           else
             TITLE="RR Mini 纯直启引导 (${RELEASE_TAG})"
             HEADER="## Proxmox VE 专用 RR Mini 纯直启引导（企业生产版）"
@@ -467,14 +506,14 @@ jobs:
 
           - **引导版本**：${EDITION_DESC}
           - **上游 RR 版本**：\`${RR_TAG}\`
-          - **构建容器摘要**：\`${SA_DOCKER}\`
+          - **构建容器摘要**：\`${BUILD_DOCKER}\`
           - **CI 自动验证**：${VERIFY_DESC}
 
           | 机型 | DSM 版本 | 内核 | \`virtio_balloon\` | UEFI 启动冒烟测试 | 虚拟盘 / 实际占用 | \`.qcow2\` 大小 | 镜像文件名 |
           |---|---|---|---|---|---|---|---|
           EOF
 
-          for META in artifacts/meta-sa6400.env artifacts/meta-ds920p.env; do
+          for META in "${META_FILES[@]}"; do
             # shellcheck source=/dev/null
             # shellcheck disable=SC2154
             source "${META}"
@@ -491,7 +530,7 @@ jobs:
             echo "| **${MODEL}** (\`${PLATFORM}\`) | \`${DSM_FULL_VER}\` | \`${KVER}\` (\`${KERNEL}\`) | ${BALLOON_CN} | ${SMOKE_TEST_STATUS} | ${DISK_COL} | ${QCOW2_MB} MiB | \`${ARTIFACT_FILE}\` |" >>release-notes.md
           done
 
-          if [ "${SA_VER}" != "${DS_VER}" ]; then
+          if [ -n "${SA_VER}" ] && [ -n "${DS_VER}" ] && [ "${SA_VER}" != "${DS_VER}" ]; then
             TOP_VER="$(printf '%s\n%s\n' "${SA_VER}" "${DS_VER}" | sort -rV | awk 'NR==1{v=$0} END{print v}')"
             if [ "${TOP_VER}" = "${DS_VER}" ]; then
               ALIGN_REASON="\`SA6400\`（\`custom\`）当前构建于 DSM \`${SA_FULL}\`（上游 \`rr-cks\` 尚未发布 DSM \`${DS_VER}\` 对应的自定义内核），而 \`DS920+\`（\`official\`）构建于 DSM \`${DS_FULL}\`。"
@@ -507,11 +546,11 @@ jobs:
           if [ "${EDITION}" = "buildroot" ]; then
             cat <<'EOF' >>release-notes.md
 
-          ### DSM 在线更新与空间说明
-          - **首次直启**：镜像已预置 `next_entry=direct`，首次开机会直接引导进入 DSM，无需等待菜单。
-          - **在线更新**：在 DSM 控制面板安装 `Update X` 安全补丁或小版本更新后，下次重启会自动进入一次 RR Buildroot 重新打补丁（`zImage-dsm` / `initrd-dsm`），完成后自动恢复 `directboot` 直启。
+          ### DSM 在线更新与直启说明
+          - **永久一步直启**：`grub.cfg` 已设为 2 秒倒计时默认 `direct`（只要 `grubenv` 含 `dsm_cmdline`），无论首次开机还是平时在 DSM 里重启，均直接进入 DSM，不再多重启一次经过 Buildroot。
+          - **在线更新**：绝大多数纯用户态 `Update X` 小补丁可直接在线安装并直启生效；若遇到涉及内核变动的小版本或大版本升级，在 DSM SSH 执行一次 `sudo /usr/bin/loader-reboot.sh "boot"`（或开机 GRUB 2 秒内选第 2 项 `Boot DSM`）过一次 Buildroot 自动重打补丁，完成后自动恢复永久直启。
           - **7681 配置菜单**：需要调整配置时，可在 DSM SSH 中执行 `sudo /usr/bin/loader-reboot.sh "config"` 重启进入 7681 网页配置终端。
-          - **实际硬盘占用**：在 PVE `local-lvm` 精简置备存储（开启 `discard=on`）上，空白预留区不占物理空间，实际落盘仅约 **490–530 MiB**（对比官方全量 RR 约 2.0 GB 节省 ~1.5 GB）。
+          - **实际硬盘占用**：在 PVE `local-lvm` 精简置备存储（开启 `discard=on`）上，空白预留区不占物理空间，实际落盘仅约 **500–550 MiB**（对比官方全量 RR 约 2.0 GB 节省 ~1.5 GB）。
           EOF
           else
             cat <<'EOF' >>release-notes.md
@@ -527,17 +566,17 @@ jobs:
 
           ### 内置 PVE 专属优化
           - 采用**压缩稀疏 \`.qcow2\` 格式**：传到 PVE \`/root\` 后**无需解压**，\`qm importdisk\` 直接导入 \`local-lvm\`（自动转为原生 LVM-thin 块设备，零性能损耗，不占额外 \`/root\` 临时空间）。
-          - 已内置 **\`hdddb\` + \`diskcompat\`**（消除虚拟盘/第三方盘兼容性警告）与 **\`nomodeset video=efifb:off\`**（开机后在 PVE 控制台常驻显示 \`rr-mini-pve\` 专属信息画面，不再清屏变黑屏光标）。
+          - 已内置上游 DSM 7.4 **\`diskcompat\`**（企业级机型新装首次进桌面后重启一次即永久消除虚拟盘/第三方盘警告）与 **\`nomodeset video=efifb:off\`**（开机后在 PVE 控制台常驻显示 \`rr-mini-pve\` 专属信息画面，不再清屏变黑屏光标）。
 
-          ### Proxmox VE 校验与导入示例（\`/root\` 免解压直导）
+          ### Proxmox VE 校验与导入示例（\`/root\` 免解压直导，保留实时进度）
           \`\`\`bash
           # 1. 上传或下载到 /root 后先核对完整性
           cd /root
           sha256sum -c SHA256SUMS.txt --ignore-missing
 
-          # 2. 免解压直接导入引导盘并自动挂为 sata0（默认以 SA6400 + VM 200 + local-lvm 为例，按需替换）
-          BOOT=\$(qm importdisk 200 /root/${SA_ARTIFACT} local-lvm \\
-            | awk -F"'" '/successfully imported disk/{print \$2; exit}') \\
+          # 2. 免解压直接导入引导盘并自动挂为 sata0（默认以 ${PRIMARY_MODEL} + VM 200 + local-lvm 为例，按需替换）
+          BOOT=\$(qm importdisk 200 /root/${PRIMARY_ARTIFACT} local-lvm \\
+            | tee /dev/stderr | awk -F"'" '/successfully imported disk/{vol=\$2} END{if(vol!="") print vol}') \\
             && [ -n "\${BOOT}" ] && qm set 200 --sata0 "\${BOOT},discard=on" --boot order=sata0
 
           # 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）

@@ -60,10 +60,9 @@ if [ ! -f "${USER_CONFIG_FILE}" ] || [ -z "$(readConfigMap "addons" "${USER_CONF
 fi
 [ -s "${USER_CONFIG_FILE}" ] || die "Upstream init.sh did not initialize ${USER_CONFIG_FILE}"
 
-# Inherit upstream init.sh default addons; enforce vmtools + hdddb (clears QEMU/3rd-party disk warnings),
-# and drop reboottoloader only in mini mode.
+# Inherit upstream init.sh default addons (which already include DSM 7.4 diskcompat);
+# enforce vmtools for PVE Guest Agent/balloon integration, and drop reboottoloader only in mini mode.
 initConfigKey "addons.vmtools" "" "${USER_CONFIG_FILE}"
-initConfigKey "addons.hdddb" "" "${USER_CONFIG_FILE}"
 if [ "${LOADER_EDITION}" = "mini" ]; then
   deleteConfigKey "addons.reboottoloader" "${USER_CONFIG_FILE}" || true
 fi
@@ -196,7 +195,7 @@ fi
 
 # Re-assert minimal PVE flags & mandatory addons after reconfiguringV
 initConfigKey "addons.vmtools" "" "${USER_CONFIG_FILE}"
-initConfigKey "addons.hdddb" "" "${USER_CONFIG_FILE}"
+initConfigKey "addons.diskcompat" "" "${USER_CONFIG_FILE}"
 if [ "${LOADER_EDITION}" = "mini" ]; then
   deleteConfigKey "addons.reboottoloader" "${USER_CONFIG_FILE}" || true
 fi
@@ -219,12 +218,8 @@ echo "=== [5/6] Generating authoritative direct-boot cmdline via upstream boot.s
 writeConfigKey "bootwait" "0" "${USER_CONFIG_FILE}"
 /opt/rr/boot.sh
 
-# Restore user-facing bootwait for Buildroot edition
-if [ "${LOADER_EDITION}" = "buildroot" ]; then
-  writeConfigKey "bootwait" "3" "${USER_CONFIG_FILE}"
-else
-  writeConfigKey "bootwait" "1" "${USER_CONFIG_FILE}"
-fi
+# Restore user-facing bootwait (used when entering Buildroot / 7681 menu)
+writeConfigKey "bootwait" "1" "${USER_CONFIG_FILE}"
 
 RAW_CMDLINE="$(grub-editenv "${USER_GRUBENVFILE}" list | sed -n 's/^dsm_cmdline=//p')"
 [ -n "${RAW_CMDLINE}" ] || die "Upstream boot.sh did not write dsm_cmdline to ${USER_GRUBENVFILE}"

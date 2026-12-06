@@ -4,7 +4,7 @@
 
 | 版本 | Release 标签前缀 | PVE `local-lvm` 实际落盘占用 | DSM `Update X` / 小版本更新策略 |
 |---|---|---|---|
-| **Buildroot 单平台版**（推荐日常长期使用，适合常跟进安全补丁） | `buildroot-rr-*` | 约 **490–530 MiB** | **支持在 DSM 控制面板直接在线更新**：首次开机凭预置 `next_entry=direct` 直进 DSM；安装 `Update X` 或小版本更新后，下次重启会自动进一次 RR Buildroot 重新修补 `zImage-dsm` / `initrd-dsm`，完成后自动恢复直启，并完整保留 7681 网页配置菜单。 |
+| **Buildroot 单平台版**（推荐日常长期使用，适合常跟进安全补丁） | `buildroot-rr-*` | 约 **500–550 MiB** | **永久 2 秒 `direct` 一步直启 + 保留 Buildroot 退路**：平时开关机直接进 DSM 不再二次重启；纯用户态 `Update X` 直接在线升级，遇动内核/跨版本升级执行 `sudo /usr/bin/loader-reboot.sh "boot"`（或开机 GRUB 2 秒内选 `Boot DSM`）过一次 Buildroot 自动重打补丁，并完整保留 7681 网页配置菜单。 |
 | **Mini 纯直启版**（Jun 风格极致省空间） | `mini-rr-*` | 约 **100–120 MiB** | 纯用户态 `Update X` 补丁通常可直接更新（更新前务必先打 PVE 快照）；**切勿**在 DSM 控制面板直接跨大版本或更新内核，升级前需先替换为对应新版 Release 引导盘。 |
 
 ---
@@ -33,12 +33,13 @@ qm set 200 --delete sata0
 qm config 200 | grep '^unused'
 ```
 
-### 第 3 步：免解压直接导入引导盘（自动识别卷名，及可选挂载 32G `scsi0` 数据盘）并开机
+### 第 3 步：免解压直接导入引导盘（自动识别卷名、保留实时进度，及可选挂载 32G `scsi0` 数据盘）并开机
 ```bash
-# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（未设置 FILE 时默认使用 Buildroot SA6400）
-FILE="${FILE:-rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2}"
-BOOT=$(qm importdisk 200 "/root/${FILE}" local-lvm \
-  | awk -F"'" '/successfully imported disk/{print $2; exit}') \
+# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（未设置 FILE 时自动选取 /root 下最新的 Buildroot SA6400 .qcow2）
+IMG="${FILE:+/root/${FILE}}"
+IMG="${IMG:-$(ls -t /root/rr-buildroot-sa6400-*.qcow2 2>/dev/null | head -n1)}"
+[ -f "${IMG}" ] && BOOT=$(qm importdisk 200 "${IMG}" local-lvm \
+  | tee /dev/stderr | awk -F"'" '/successfully imported disk/{vol=$2} END{if(vol!="") print vol}') \
   && [ -n "${BOOT}" ] && qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
 
 # 2. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
@@ -79,8 +80,8 @@ pvesh get "/nodes/$(hostname)/qemu/200/status/current" --output-format json-pret
 ```
 **PVE 9 + `SA6400 (custom)` 预期健康状态**：
 - `ballooninfo` 中出现有效的 `last_update`（非 0 时间戳）以及 `free_mem`、`total_mem`；
-- PVE 面板中的虚拟机内存占用 `mem` 从原先的 >100%（回退读取 `memhost`）降至与 DSM 资源监控一致的约 **20%–30%**；
-- 说明：当虚拟机配置了 PCIe 硬件直通（如 USB xHCI 控制器 `hostpci0`）时，由于 VFIO DMA 内存锁定及 QEMU 进程自身开销，`memhost` 维持在 ~102% 属于正常现象。
+- PVE 面板中的虚拟机内存占用 `mem`（按 `total_mem - free_mem` 计算，含 Linux 文件缓存）从原先的 >100%（回退读取 `memhost`）降至动态波动的 **40%–60%**，摆脱焊死 103% 现象；
+- 说明：当虚拟机配置了 PCIe 硬件直通（如 USB xHCI 控制器 `hostpci0`）时，由于 VFIO DMA 内存锁定及 QEMU 进程自身开销，`memhost` 维持在 ~103% 属于正常现象；DSM 资源监控不计文件缓存，因此比 PVE 面板低 15%–25% 属于标准口径差异。
 
 登录 DSM SSH 进一步确认驱动与 Guest Agent 状态：
 ```bash
@@ -103,7 +104,8 @@ ps aux | grep -i '[q]emu-ga'
 
 - **Buildroot 单平台版**：
   - 在 DSM SSH 中执行 `sudo /usr/bin/loader-reboot.sh "config"`，下次重启将直接进入 RR 7681 网页配置终端（`Configure loader`）；
-  - 开机 GRUB 菜单也完整保留了 `Boot DSM`、`Boot Recovery`、`Force re-install DSM`、`Configure loader` 入口。
+  - 若升级遇到内核变更需重编引导，执行 `sudo /usr/bin/loader-reboot.sh "boot"`（或开机 GRUB 2 秒菜单按方向键选 `Boot DSM`）过一次 Buildroot 重打补丁，完成后自动恢复永久直启；
+  - 开机 GRUB 2 秒菜单完整保留了 `Boot DSM kernel directly`、`Boot DSM`、`Boot Recovery`、`Force re-install DSM`、`Configure loader` 入口。
 - **Mini 纯直启版**：
   - 开机 GRUB 1 秒倒计时期间按 `Esc` 或方向键，可手动选择 `Force re-install DSM (Junior)`（重装）或 `Boot DSM Recovery`（恢复模式）。
 

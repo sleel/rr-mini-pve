@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Headless QEMU + OVMF (UEFI) + AHCI SATA + virtio-balloon boot smoke test.
+# Headless QEMU + OVMF (UEFI) + AHCI SATA + virtio-scsi + virtio-balloon boot smoke test.
 # Supports:
 #   mode=direct    : verifies OVMF -> GRUB -> RR3 -> zImage-dsm -> initrd-dsm + PVE cmdline
-#   mode=buildroot : Boot #1 verifies pre-seeded directboot DSM kernel handoff (and clears next_entry),
-#                    Boot #2 verifies GRUB -> RR Buildroot (bzImage-rr + initrd-rr) boot handoff!
+#   mode=buildroot : Boot #1 verifies permanent default direct-boot DSM kernel handoff (no next_entry),
+#                    Boot #2 simulates loader-reboot.sh "boot" (next_entry=boot) -> RR Buildroot handoff!
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+source "${SCRIPT_DIR}/lib-common.sh"
 
 MINI_IMG="${1:?Usage: $0 <image.img> <build-meta.env> [timeout_sec] [direct|buildroot] [log_dir]}"
 META_ENV="${2:?Missing build-meta.env}"
@@ -25,6 +29,7 @@ esac
 
 WORK_TMP="$(mktemp -d)"
 QEMU_PID=""
+LOOP_SMOKE=""
 
 cleanup() {
   set +e
@@ -33,7 +38,9 @@ cleanup() {
     sleep 1
     kill -9 "${QEMU_PID}" 2>/dev/null
   fi
-  rm -rf "${WORK_TMP}"
+  mountpoint -q "${WORK_TMP}/p1" 2>/dev/null && sudo umount "${WORK_TMP}/p1"
+  [ -n "${LOOP_SMOKE}" ] && sudo losetup -d "${LOOP_SMOKE}" 2>/dev/null
+  sudo rm -rf "${WORK_TMP}"
 }
 trap cleanup EXIT
 
@@ -67,8 +74,9 @@ else
   echo "QEMU mode: TCG software emulation (no /dev/kvm)"
 fi
 
-# Boot a writable temporary copy so the release artifact remains untouched
+# Boot a writable temporary copy so the release artifact remains untouched, plus a dummy 16 MiB virtio-scsi data disk
 cp "${MINI_IMG}" "${WORK_TMP}/boot.img"
+truncate -s 16M "${WORK_TMP}/data-scsi.img"
 
 run_boot_pass() {
   local pass_name="$1"
@@ -88,6 +96,9 @@ run_boot_pass() {
     -device ich9-ahci,id=ahci0 \
     -drive "if=none,id=bootdisk,format=raw,cache=writethrough,file=${WORK_TMP}/boot.img" \
     -device ide-hd,drive=bootdisk,bus=ahci0.0,bootindex=1 \
+    -device virtio-scsi-pci,id=scsi0 \
+    -drive "if=none,id=datadisk,format=raw,cache=unsafe,file=${WORK_TMP}/data-scsi.img" \
+    -device scsi-hd,drive=datadisk,bus=scsi0.0 \
     -device virtio-balloon-pci,id=balloon0 \
     -netdev user,id=net0 \
     -device virtio-net-pci,netdev=net0 \
@@ -176,8 +187,17 @@ if [ "${KVER_MAJOR:-4}" -lt 5 ]; then
   grep -iq 'command line:.*dom_szmax=' "${LAST_SERIAL_LOG}" || { echo "ERROR: 4.4 kernel cmdline missing dom_szmax" >&2; exit 1; }
 fi
 
-# Pass 2 (Buildroot edition only): Boot #1 cleared next_entry in grubenv, so Boot #2 boots RR Buildroot (bzImage-rr)
+# Pass 2 (Buildroot edition only): Simulate `loader-reboot.sh "boot"` by setting next_entry="boot" in temp boot.img
 if [ "${BOOT_MODE}" = "buildroot" ]; then
+  mkdir -p "${WORK_TMP}/p1"
+  LOOP_SMOKE="$(sudo losetup -P -f --show "${WORK_TMP}/boot.img")"
+  wait_loop_parts "${LOOP_SMOKE}"
+  sudo mount "${LOOP_SMOKE}p1" "${WORK_TMP}/p1"
+  sudo grub-editenv "${WORK_TMP}/p1/boot/grub/grubenv" set next_entry="boot"
+  sync
+  sudo umount "${WORK_TMP}/p1"
+  sudo losetup -d "${LOOP_SMOKE}"; LOOP_SMOKE=""
+
   run_boot_pass \
     "rr-buildroot" \
     "Loading kernel" \

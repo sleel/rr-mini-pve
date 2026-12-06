@@ -6,6 +6,15 @@ on:
     - cron: '30 20 * * 0'
   workflow_dispatch:
     inputs:
+      target_model:
+        description: 'Target model(s): all (SA6400 + DS920+), SA6400, or DS920+'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - 'all'
+          - 'SA6400'
+          - 'DS920+'
       dsm_version:
         description: 'DSM version (latest = auto-track newest; or pin X.Y e.g. 7.4 / 7.3 / 7.2)'
         required: false
@@ -40,6 +49,7 @@ jobs:
     uses: ./.github/workflows/_reusable-build.yml
     with:
       edition: 'buildroot'
+      target_model: ${{ inputs.target_model || 'all' }}
       dsm_version: ${{ inputs.dsm_version || 'latest' }}
       rr_tag: ${{ inputs.rr_tag || 'latest' }}
       force_build: ${{ inputs.force_build == true }}

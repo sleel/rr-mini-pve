@@ -5,7 +5,7 @@
 
 | 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.qcow2` 下载大小（免解压） | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
 |---|---|---|---|---|---|
-| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~860–910 MiB / **~490–530 MiB** | ~470–515 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
+| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~860–910 MiB / **~500–550 MiB** | ~470–515 MiB | **完整支持**（GRUB 永久 2s `direct` 一步直启；纯用户态 `Update X` 直接升，动内核走 `loader-reboot.sh "boot"` 或选 `Boot DSM` 自动重编） | 完整保留 |
 | **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~200–220 MiB / **~100–120 MiB** | ~90–105 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
 | *对比：官方全量 RR* | *—* | *3.5–3.6 GB / **~2.0–3.0 GB*** | *~1.2 GB* | *完整支持* | *完整保留* |
 
@@ -26,7 +26,7 @@ flowchart LR
   W2 --> R2["GitHub Release\nbuildroot-rr-*-dsm-*"]
 ```
 
-- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、以及 `vmtools` + `hdddb` 消除虚拟盘兼容性警告），并直接输出免解压压缩 `.qcow2` 镜像，适配小容量 `/root` 宿主机直导 `local-lvm`。
+- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、Buildroot GRUB 永久 `direct` 2s 一步直启、以及 `vmtools` + 原生 DSM 7.4 `diskcompat`），并直接输出免解压压缩 `.qcow2` 镜像，适配小容量 `/root` 宿主机直导 `local-lvm`。
 - **定时错峰 + Tag 隔离 + DRY 复用**：[build-mini-loader.yml](.github/workflows/build-mini-loader.yml) 与 [build-buildroot-loader.yml](.github/workflows/build-buildroot-loader.yml) 均为轻量入口，统一复用同一份生产级流水线 [_reusable-build.yml](.github/workflows/_reusable-build.yml)，彻底消除配置漂移；`mini-rr-*` 与 `buildroot-rr-*` 独立判断上游 RR / DSM（含 `Update X`）更新，互不覆盖。
 - **单平台极致裁剪（Buildroot 版）**：先执行上游 `menu.sh onePlatform` 并整目录保留 `RR3`（排除 `dl/`），再仅做两项定向瘦身（删未启用的另一套内核树 + 删未启用的非 `system: true` 插件），并预留 ≥ 256 MiB 空余空间满足 RR 重编需求（全零块在 PVE `local-lvm` 不占物理空间）。
 
@@ -39,7 +39,7 @@ flowchart LR
 - **`virtio_balloon` 质量门禁**：`SA6400 (custom)` 自动对 `initrd-dsm` 和 `zImage-dsm` 做二进制级检测，未检出直接阻断发布（支持手动 `allow_missing_balloon` 应急覆盖）。
 - **真实 QEMU OVMF UEFI 启动冒烟测试**：
   - Mini 版：单轮验证 `OVMF UEFI` → `GRUB` → `RR3` → `zImage-dsm` + `initrd-dsm` + `withefi`/`mev=kvm` 参数移交；
-  - Buildroot 版：**双轮验证**——第 1 轮验证预置 `next_entry=direct` 直进 DSM 内核，第 2 轮验证自动回落启动 `bzImage-rr` + `initrd-rr`（Buildroot 系统本体）正常；任一轮失败自动上传完整串口日志 `smoke-logs-*` 供排障。
+  - Buildroot 版：**双轮验证**——第 1 轮在无 `next_entry` 条件下验证 GRUB 永久默认 `direct` 一步直进 DSM 内核，第 2 轮模拟 `loader-reboot.sh "boot"` 写入 `next_entry=boot` 验证回落启动 `bzImage-rr` + `initrd-rr`（Buildroot 系统本体）正常；任一轮失败自动上传完整串口日志 `smoke-logs-*` 供排障。
 - **代码变更门禁**：每次 `push`/`PR` 由 [ci-lint.yml](.github/workflows/ci-lint.yml) 自动执行 CRLF 防护、`bash -n`、`shellcheck`、`yamllint`、`actionlint` 以及覆盖 Mini 与 Buildroot 双打包脚本的离线单元测试。
 
 ---
@@ -58,6 +58,7 @@ cd rr-mini-pve
 - **Build Mini Direct-Boot DSM Loaders (PVE)**（产出 `mini-rr-*`）
 
 两者的手动参数一致：
+- `target_model`：默认 `all`（同时编 `SA6400` + `DS920+`；也可单独选 `SA6400` 或 `DS920+`）
 - `dsm_version`：默认 `latest`（自动追最新可构建版本；可按需填 `7.4` / `7.3` / `7.2`）
 - `rr_tag`：默认 `latest`
 - `force_build`：手动默认 `true`

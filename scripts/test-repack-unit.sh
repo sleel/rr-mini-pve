@@ -5,6 +5,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+source "${SCRIPT_DIR}/lib-common.sh"
+
 WORK_TMP="$(mktemp -d)"
 LOOP_DEV=""
 LOOP_CHK=""
@@ -19,19 +22,6 @@ cleanup() {
   sudo rm -rf "${WORK_TMP}"
 }
 trap cleanup EXIT
-
-wait_loop_parts() {
-  local dev="$1"
-  sudo udevadm settle --timeout=10 2>/dev/null || true
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    if [ -b "${dev}p1" ] && [ -b "${dev}p2" ] && [ -b "${dev}p3" ]; then
-      return 0
-    fi
-    sleep 0.2
-  done
-  echo "ERROR: Timed out waiting for loop partition nodes ${dev}p1..p3" >&2
-  return 1
-}
 
 mkdir -p "${WORK_TMP}"/{m1,m2,m3,c1,c3}
 
@@ -67,7 +57,23 @@ sudo mount "${LOOP_DEV}p3" "${WORK_TMP}/m3"
 
 sudo mkdir -p "${WORK_TMP}/m1/boot/grub" "${WORK_TMP}/m1/EFI/BOOT"
 echo "dummy-efi" | sudo tee "${WORK_TMP}/m1/EFI/BOOT/BOOTX64.EFI" >/dev/null
-printf 'menuentry direct {\n      echo "RRVersion: ${rr_version}"\n}\n' | sudo tee "${WORK_TMP}/m1/boot/grub/grub.cfg" >/dev/null
+sudo tee "${WORK_TMP}/m1/boot/grub/grub.cfg" >/dev/null <<'GRUBEOF'
+set timeout="5"
+set timeout_style="menu"
+if [ "${next_entry}" ]; then
+  set default="${next_entry}"
+  unset next_entry
+  save_env next_entry
+else
+   set default="boot"
+fi
+if [ "${default}" = "direct" ]; then
+  set timeout="1"
+  menuentry direct {
+      echo "RRVersion: ${rr_version}"
+  }
+fi
+GRUBEOF
 sudo grub-editenv "${WORK_TMP}/m1/boot/grub/rsysenv" create
 sudo grub-editenv "${WORK_TMP}/m1/boot/grub/rsysenv" set rr_version="DOCKER_RUNNER_STALE_MARKER" sys_mev="hyperv"
 echo "dummy-zimage" | sudo tee "${WORK_TMP}/m2/zImage" >/dev/null
@@ -86,7 +92,7 @@ sudo chmod 0600 "${WORK_TMP}/m3/future_dir/secret.key"
 echo "cache-junk" | sudo tee "${WORK_TMP}/m3/dl/cached.pat" >/dev/null
 
 # Multi-platform trees to verify single-platform filtering (incl. geminilake vs geminilakenk) & dynamic system:true addons
-sudo mkdir -p "${WORK_TMP}/m3"/{lkms,modules,cks,addons/vmtools,addons/hdddb,addons/redpill,addons/future_sys,addons/unusedaddon}
+sudo mkdir -p "${WORK_TMP}/m3"/{lkms,modules,cks,addons/vmtools,addons/diskcompat,addons/redpill,addons/future_sys,addons/unusedaddon}
 echo "1.0" | sudo tee "${WORK_TMP}/m3/lkms/VERSION" "${WORK_TMP}/m3/modules/VERSION" "${WORK_TMP}/m3/cks/VERSION" "${WORK_TMP}/m3/addons/VERSION" >/dev/null
 echo "dummy" | sudo tee \
   "${WORK_TMP}/m3/lkms/rp-epyc7002-7.4-5.10.55-prod.ko.gz" \
@@ -106,7 +112,7 @@ echo "dummy" | sudo tee \
   "${WORK_TMP}/m3/addons/vmtools/geminilake-7.4.tgz" \
   "${WORK_TMP}/m3/addons/vmtools/geminilakenk-7.4.tgz" \
   "${WORK_TMP}/m3/addons/vmtools/apollolake-7.4.tgz" \
-  "${WORK_TMP}/m3/addons/hdddb/all.tgz" \
+  "${WORK_TMP}/m3/addons/diskcompat/all.tgz" \
   "${WORK_TMP}/m3/addons/redpill/all.tgz" \
   "${WORK_TMP}/m3/addons/future_sys/all.tgz" \
   "${WORK_TMP}/m3/addons/unusedaddon/all.tgz" >/dev/null
@@ -133,7 +139,7 @@ KVER='${kver}'
 KVER_MAJOR='${kmajor}'
 KERNEL='${kernel}'
 LKM='prod'
-ADDONS_LIST='acpid,vmtools,hdddb'
+ADDONS_LIST='acpid,vmtools,diskcompat'
 SATADOM='2'
 VIRTIO_BALLOON_STATUS='module (virtio_balloon.ko in initrd-dsm)'
 DSM_CMDLINE_BASE='HddHotplug=1 mev=kvm nomodeset video=efifb:off root=/dev/md0 syno_hw_version=${model} vid=0x46f4 pid=0x0001${extra_cmd}'
@@ -199,7 +205,7 @@ test_buildroot_case() {
   [ ! -e "${WORK_TMP}/c3/lkms/rp-apollolake-7.4-4.4.302-prod.ko.gz" ] || { echo "FAIL: foreign LKM leaked!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/lkms/rp-geminilakenk-7.4-5.10.55-prod.ko.gz" ] || { echo "FAIL: geminilakenk LKM leaked!" >&2; exit 1; }
   [ ! -d "${WORK_TMP}/c3/addons/unusedaddon" ] || { echo "FAIL: unused addon leaked!" >&2; exit 1; }
-  [ -d "${WORK_TMP}/c3/addons/vmtools" ] && [ -d "${WORK_TMP}/c3/addons/hdddb" ] && [ -d "${WORK_TMP}/c3/addons/redpill" ] && [ -d "${WORK_TMP}/c3/addons/future_sys" ]
+  [ -d "${WORK_TMP}/c3/addons/vmtools" ] && [ -d "${WORK_TMP}/c3/addons/diskcompat" ] && [ -d "${WORK_TMP}/c3/addons/redpill" ] && [ -d "${WORK_TMP}/c3/addons/future_sys" ]
   [ ! -e "${WORK_TMP}/c3/addons/vmtools/apollolake-7.4.tgz" ] || { echo "FAIL: foreign addon tgz leaked!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/addons/vmtools/geminilakenk-7.4.tgz" ] || { echo "FAIL: geminilakenk addon tgz leaked!" >&2; exit 1; }
 
@@ -219,13 +225,16 @@ test_buildroot_case() {
   sudo test -s "${WORK_TMP}/c3/future_dir/secret.key" || { echo "FAIL: 0600 root file dropped!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/dl" ] || { echo "FAIL: dl/ cache leaked!" >&2; exit 1; }
 
-  # Verify stale CI Docker rsysenv is replaced with clean branded PVE rsysenv, grub.cfg branded, grubenv pre-seeded, & >= 256 MiB RR3 free space
+  # Verify stale CI Docker rsysenv is replaced with clean branded PVE rsysenv, permanent direct grub.cfg, & >= 256 MiB RR3 free space
   ! grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q 'DOCKER_RUNNER_STALE_MARKER' || { echo "FAIL: stale Docker rsysenv leaked!" >&2; exit 1; }
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^sys_mev=kvm$'
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^rr_booting=Boot Type: \[UEFI\] \[SATA DoM\] | PVE KVM$'
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q 'rr-mini-pve'
+  grep -q '^set timeout="2"$' "${WORK_TMP}/c1/boot/grub/grub.cfg"
+  grep -q 'elif \[ "\${dsm_cmdline}" \]; then' "${WORK_TMP}/c1/boot/grub/grub.cfg"
+  grep -q 'set default="direct"' "${WORK_TMP}/c1/boot/grub/grub.cfg"
   grep -q 'rr-mini-pve (Buildroot)' "${WORK_TMP}/c1/boot/grub/grub.cfg"
-  grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q '^next_entry=direct$'
+  ! grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q '^next_entry=' || { echo "FAIL: unexpected next_entry in permanent-direct grubenv!" >&2; exit 1; }
   grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q 'nomodeset'
   grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q 'video=efifb:off'
   if [ "${kmajor}" -lt 5 ]; then
@@ -243,5 +252,15 @@ test_mini_case "SA6400" "epyc7002" "5.10.55" "5" "custom"
 test_mini_case "DS920+" "geminilake" "4.4.302" "4" "official"
 test_buildroot_case "SA6400" "epyc7002" "5.10.55" "5" "custom"
 test_buildroot_case "DS920+" "geminilake" "4.4.302" "4" "official"
+
+echo "=== [Unit Test] Verifying PVE qm importdisk tee/awk progress & volume capture ==="
+PVE_ERR="${WORK_TMP}/pve-progress.err"
+{
+  PVE_VOL="$(printf "importing disk '/root/test.qcow2' to VM 200 ...\ntransferred 50.00%%\nunused0: successfully imported disk 'local-lvm:vm-200-disk-1'\n" \
+    | tee /dev/stderr | awk -F"'" '/successfully imported disk/{vol=$2} END{if(vol!="") print vol}')"
+} 2>"${PVE_ERR}"
+[ "${PVE_VOL}" = "local-lvm:vm-200-disk-1" ] || { echo "FAIL: unexpected PVE_VOL='${PVE_VOL}'" >&2; exit 1; }
+grep -q 'transferred 50.00%' "${PVE_ERR}" || { echo "FAIL: live progress missing on stderr!" >&2; exit 1; }
+echo "PASS: PVE importdisk progress & volume capture"
 
 echo "=== All mini & buildroot unit tests PASSED ==="
