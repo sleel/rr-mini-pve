@@ -441,6 +441,7 @@ jobs:
           SA_VER="${PRODUCTVER}"
           SA_FULL="${DSM_FULL_VER}"
           SA_DOCKER="${DOCKER_DIGEST}"
+          SA_ARTIFACT="${ARTIFACT_FILE}"
 
           # shellcheck source=/dev/null
           # shellcheck disable=SC2154
@@ -521,25 +522,25 @@ jobs:
           EOF
           fi
 
-          cat <<'EOF' >>release-notes.md
+          cat <<EOF >>release-notes.md
 
           ### 内置 PVE 专属优化
-          - 采用**压缩稀疏 `.qcow2` 格式**：传到 PVE `/root` 后**无需解压**，`qm importdisk` 直接导入 `local-lvm`（自动转为原生 LVM-thin 块设备，零性能损耗，不占额外 `/root` 临时空间）。
-          - 已内置 **`hdddb` + `diskcompat`**（消除虚拟盘/第三方盘兼容性警告）与 **`nomodeset video=efifb:off`**（开机后在 PVE 控制台常驻显示 `rr-mini-pve` 专属信息画面，不再清屏变黑屏光标）。
+          - 采用**压缩稀疏 \`.qcow2\` 格式**：传到 PVE \`/root\` 后**无需解压**，\`qm importdisk\` 直接导入 \`local-lvm\`（自动转为原生 LVM-thin 块设备，零性能损耗，不占额外 \`/root\` 临时空间）。
+          - 已内置 **\`hdddb\` + \`diskcompat\`**（消除虚拟盘/第三方盘兼容性警告）与 **\`nomodeset video=efifb:off\`**（开机后在 PVE 控制台常驻显示 \`rr-mini-pve\` 专属信息画面，不再清屏变黑屏光标）。
 
-          ### Proxmox VE 校验与导入示例（`/root` 免解压直导）
-          ```bash
+          ### Proxmox VE 校验与导入示例（\`/root\` 免解压直导）
+          \`\`\`bash
           # 1. 上传或下载到 /root 后先核对完整性
           cd /root
           sha256sum -c SHA256SUMS.txt --ignore-missing
 
-          # 2. 免解压直接导入引导盘并自动挂为 sata0（只需改 200、文件名与 local-lvm）
-          BOOT=$(qm importdisk 200 /root/<FILE.qcow2> local-lvm | sed -n "s/.*'\(.*\)'.*/\1/p")
-          qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
+          # 2. 免解压直接导入引导盘并自动挂为 sata0（默认以 SA6400 + VM 200 + local-lvm 为例，按需替换）
+          BOOT=\$(qm importdisk 200 /root/${SA_ARTIFACT} local-lvm | sed -n "s/.*'\\(.*\\)'.*/\\1/p") \\
+            && [ -n "\${BOOT}" ] && qm set 200 --sata0 "\${BOOT},discard=on" --boot order=sata0
 
           # 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
           qm set 200 --scsihw virtio-scsi-single --scsi0 local-lvm:32,ssd=1,discard=on
-          ```
+          \`\`\`
           EOF
 
           cat release-notes.md >>"${GITHUB_STEP_SUMMARY}"

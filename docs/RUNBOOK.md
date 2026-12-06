@@ -16,8 +16,11 @@
 ### 第 1 步：在 PVE 宿主机 `/root` 下载或上传并校验完整性
 ```bash
 cd /root
-curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/SHA256SUMS.txt"
-curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/<FILE.qcow2>"
+# 示例以 Buildroot SA6400 为例，请按实际 Release 标签与文件名替换
+TAG="buildroot-rr-26.9.0-dsm-7.4.1-90080"
+FILE="rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2"
+curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/SHA256SUMS.txt"
+curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/${FILE}"
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
@@ -30,9 +33,9 @@ qm set 200 --delete sata0
 
 ### 第 3 步：免解压直接导入引导盘（自动识别卷名，及可选挂载 32G `scsi0` 数据盘）并开机
 ```bash
-# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（替换文件名、200 与 local-lvm）
-BOOT=$(qm importdisk 200 /root/<FILE.qcow2> local-lvm | sed -n "s/.*'\(.*\)'.*/\1/p")
-qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
+# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（默认以 VM 200 + local-lvm 为例）
+BOOT=$(qm importdisk 200 "/root/${FILE}" local-lvm | sed -n "s/.*'\(.*\)'.*/\1/p") \
+  && [ -n "${BOOT}" ] && qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
 
 # 2. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
 # qm set 200 --scsihw virtio-scsi-single --scsi0 local-lvm:32,ssd=1,discard=on
