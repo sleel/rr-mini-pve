@@ -178,7 +178,7 @@ jobs:
             require_balloon: 'false'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install host packaging, GRUB & QEMU UEFI smoke-test tools
         run: |
