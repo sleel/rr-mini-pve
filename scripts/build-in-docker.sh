@@ -29,8 +29,8 @@ case "${TARGET_KERNEL}" in
   *) echo "ERROR: Unsupported TARGET_KERNEL='${TARGET_KERNEL}'" >&2; exit 1 ;;
 esac
 case "${LOADER_EDITION}" in
-  mini|buildroot) ;;
-  *) echo "ERROR: Unsupported LOADER_EDITION='${LOADER_EDITION}' (expected 'mini' or 'buildroot')" >&2; exit 1 ;;
+  all|mini|buildroot) ;;
+  *) echo "ERROR: Unsupported LOADER_EDITION='${LOADER_EDITION}' (expected 'all', 'mini', or 'buildroot')" >&2; exit 1 ;;
 esac
 if [ "${TARGET_DSM_VERSION}" != "latest" ] && ! [[ "${TARGET_DSM_VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]; then
   echo "ERROR: Invalid TARGET_DSM_VERSION='${TARGET_DSM_VERSION}' (expected 'latest' or 'X.Y')" >&2
@@ -113,7 +113,15 @@ if not isinstance(data, dict) or not data:
     sys.exit(1)
 def key(v):
     return [int(x) if x.isdigit() else x for x in v.replace("-", ".").split(".")]
-print(sorted(data.keys(), key=key, reverse=True)[0])
+# Prefer full installable DSM_*.pat firmware packages; skip small incremental /criticalupdate/ nano packs
+full = {
+    k: v for k, v in data.items()
+    if isinstance(v, dict)
+    and "/criticalupdate/" not in str(v.get("url", "")).lower()
+    and "DSM_" in str(v.get("url", ""))
+}
+pool = full if full else data
+print(sorted(pool.keys(), key=key, reverse=True)[0])
 PYEOF
     )" || parsed=""
     if [ -n "${parsed}" ]; then
@@ -246,7 +254,7 @@ echo "${CMDLINE_BASE}" | grep -q "syno_hw_version=${MODEL}" || die "Expected syn
 
 # Clean downloaded PAT cache, write rr-mini-pve Buildroot branding banner (AddTips), and run onePlatform
 /opt/rr/menu.sh cleanCache || rm -rf "${PART3_PATH}/dl"
-if [ "${LOADER_EDITION}" = "buildroot" ]; then
+if [ "${LOADER_EDITION}" = "buildroot" ] || [ "${LOADER_EDITION}" = "all" ]; then
   cat <<'TIPSEOF' >"${PART3_PATH}/AddTips"
 ================================================================
  rr-mini-pve (Buildroot Single-Platform for Proxmox VE)

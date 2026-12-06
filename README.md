@@ -1,12 +1,12 @@
 # rr-mini-pve
 
 面向 **Proxmox VE (KVM)** 的企业生产级精简群晖引导 CI/CD 构建仓库。  
-基于上游 [RROrg/rr](https://github.com/RROrg/rr) 官方容器自动编译，提供**两条完全独立、支持定时自动检测与手动触发的 GitHub Actions 生产线**，便于在 32GB 小硬盘 PVE 宿主机上并行评估并长期稳定使用：
+基于上游 [RROrg/rr](https://github.com/RROrg/rr) 官方容器自动编译，通过**单次编译同步产出 Buildroot 与 Mini 双版本**的统一 GitHub Actions 生产线（支持按需单编机型/单编版本与每周定时检测），便于在 32GB 小硬盘 PVE 宿主机上并行评估并长期稳定使用：
 
-| 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.qcow2` 下载大小（免解压） | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
+| 产出版本（同轮编译、独立 Release） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.qcow2` (`zstd`) 下载大小 | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
 |---|---|---|---|---|---|
-| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~860–910 MiB / **~500–550 MiB** | ~470–515 MiB | **完整支持**（GRUB 永久 2s `direct` 一步直启；纯用户态 `Update X` 直接升，动内核走 `loader-reboot.sh "boot"` 或选 `Boot DSM` 自动重编） | 完整保留 |
-| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~200–220 MiB / **~100–120 MiB** | ~90–105 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
+| **1. Buildroot 单平台版**（推荐日常长期用） | `buildroot-rr-*` | ~860–910 MiB / **~480–520 MiB** | ~465–510 MiB | **完整支持**（GRUB 永久 2s `direct` 一步直启；纯增量 `Update X` 直接升，动内核走 `loader-reboot.sh "boot"` 或选 `Boot DSM` 自动重编） | 完整保留 |
+| **2. Mini 纯直启版**（Jun 风格极致精简） | `mini-rr-*` | ~200–220 MiB / **~90–115 MiB** | ~90–100 MiB | 仅支持纯用户态增量 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
 | *对比：官方全量 RR* | *—* | *3.5–3.6 GB / **~2.0–3.0 GB*** | *~1.2 GB* | *完整支持* | *完整保留* |
 
 两条生产线均并行构建 2 个机型：
@@ -15,19 +15,19 @@
 
 ---
 
-## 两条流水线如何协同（互不冲突）
+## 统一单轮编译、双版独立发布架构
 
 ```mermaid
 flowchart LR
-  S1["Schedule: Mon 04:00 UTC+8\nor Manual Dispatch"] --> W1["build-mini-loader.yml\nSA6400 custom + DS920+ official\nQEMU OVMF Single-Pass Test"]
-  W1 --> R1["GitHub Release\nmini-rr-*-dsm-*"]
-
-  S2["Schedule: Mon 04:30 UTC+8\nor Manual Dispatch"] --> W2["build-buildroot-loader.yml\nSA6400 custom + DS920+ official\nQEMU OVMF Dual-Pass Test\n(Direct DSM + RR Buildroot)"]
-  W2 --> R2["GitHub Release\nbuildroot-rr-*-dsm-*"]
+  S["Schedule: Mon 04:00 UTC+8\nor Manual Dispatch\n(edition & target_model)"] --> B["build-loaders.yml\nSingle Docker Build per Model\n(SA6400 custom + DS920+ official)"]
+  B --> BR["Repack Buildroot + Dual-Pass QEMU\n+ P1/P2 Zero-Fill + zstd QCOW2"]
+  B --> MN["Repack Mini + Single-Pass QEMU\n+ P1/P2 Zero-Fill + zstd QCOW2"]
+  BR --> R1["GitHub Release\nbuildroot-rr-*-dsm-*"]
+  MN --> R2["GitHub Release\nmini-rr-*-dsm-*"]
 ```
 
-- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、Buildroot GRUB 永久 `direct` 2s 一步直启、以及 `vmtools` + 原生 DSM 7.4 `diskcompat`），并直接输出免解压压缩 `.qcow2` 镜像，适配小容量 `/root` 宿主机直导 `local-lvm`。
-- **定时错峰 + Tag 隔离 + DRY 复用**：[build-mini-loader.yml](.github/workflows/build-mini-loader.yml) 与 [build-buildroot-loader.yml](.github/workflows/build-buildroot-loader.yml) 均为轻量入口，统一复用同一份生产级流水线 [_reusable-build.yml](.github/workflows/_reusable-build.yml)，彻底消除配置漂移；`mini-rr-*` 与 `buildroot-rr-*` 独立判断上游 RR / DSM（含 `Update X`）更新，互不覆盖。
+- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、Buildroot GRUB 永久 `direct` 2s 一步直启、以及 `vmtools` + 原生 DSM 7.4 `diskcompat`），对 P1/P2 空闲块清零后直接输出 **`zstd` 压缩稀疏 `.qcow2`** 镜像，适配 PVE 8/9 小容量 `/root` 高速免解压直导 `local-lvm`。
+- **一轮编译产双版 + Tag 隔离 + 单机型资产保护**：[build-loaders.yml](.github/workflows/build-loaders.yml) 每机型仅拉取一次上游容器和完整 `.pat` 固件包（自动忽略纯增量 `/criticalupdate/` 小升级包），同轮产出 Buildroot 与 Mini 两版并由 [scripts/publish-release.sh](scripts/publish-release.sh) 分别发布到独立的 `buildroot-rr-*` 与 `mini-rr-*` Release；手动单编某一机型时自动保留同 Release 下另一机型的资产与校验条目。
 - **单平台极致裁剪（Buildroot 版）**：先执行上游 `menu.sh onePlatform` 并整目录保留 `RR3`（排除 `dl/`），再仅做两项定向瘦身（删未启用的另一套内核树 + 删未启用的非 `system: true` 插件），并预留 ≥ 256 MiB 空余空间满足 RR 重编需求（全零块在 PVE `local-lvm` 不占物理空间）。
 
 ---
@@ -53,13 +53,10 @@ cd rr-mini-pve
 ```
 
 ### 2. 手动触发或等待每周定时构建
-打开仓库 **Actions**，可分别手动运行：
-- **Build Single-Platform Buildroot DSM Loaders (PVE)**（产出 `buildroot-rr-*`）
-- **Build Mini Direct-Boot DSM Loaders (PVE)**（产出 `mini-rr-*`）
-
-两者的手动参数一致：
-- `target_model`：默认 `all`（同时编 `SA6400` + `DS920+`；也可单独选 `SA6400` 或 `DS920+`）
-- `dsm_version`：默认 `latest`（自动追最新可构建版本；可按需填 `7.4` / `7.3` / `7.2`）
+打开仓库 **Actions** → **Build PVE DSM Loaders (Buildroot + Mini)**，点击 **Run workflow** 即可按需组合参数：
+- `edition`：默认 `all`（一次编译同时产出 `buildroot-rr-*` 与 `mini-rr-*`；也可单选 `buildroot` 或 `mini`）
+- `target_model`：默认 `all`（同时编 `SA6400` + `DS920+`；也可单独选 `SA6400` 或 `DS920+`，单编时自动保护同 Release 下另一机型资产不被误删）
+- `dsm_version`：默认 `latest`（自动追最新完整 `.pat` 固件版本；可按需填 `7.4` / `7.3` / `7.2`）
 - `rr_tag`：默认 `latest`
 - `force_build`：手动默认 `true`
 - `allow_missing_balloon`：默认 `false`

@@ -14,3 +14,15 @@ wait_loop_parts() {
   echo "ERROR: Timed out waiting for loop partition nodes ${dev}p1..p3" >&2
   return 1
 }
+
+# Zero unused blocks/clusters inside a mounted filesystem (P1 FAT32 / P2 ext2) without touching
+# MBR/VBR boot sectors, so compressed QCOW2 and PVE LVM-thin skip previously deleted upstream blocks.
+zero_free_space() {
+  local mnt="$1"
+  local zfile="${mnt}/.rr_zero_fill"
+  sudo dd if=/dev/zero of="${zfile}" bs=64K status=none 2>/dev/null || true
+  sync
+  sudo rm -f "${zfile}"
+  sync
+  [ ! -e "${zfile}" ] || { echo "ERROR: Failed to remove temporary zero-fill file ${zfile}" >&2; return 1; }
+}

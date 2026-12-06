@@ -263,4 +263,65 @@ PVE_ERR="${WORK_TMP}/pve-progress.err"
 grep -q 'transferred 50.00%' "${PVE_ERR}" || { echo "FAIL: live progress missing on stderr!" >&2; exit 1; }
 echo "PASS: PVE importdisk progress & volume capture"
 
+echo "=== [Unit Test] Verifying publish-release.sh single-model asset preservation ==="
+PR_ART="${WORK_TMP}/pr_art"
+PR_PREV="${WORK_TMP}/pr_prev"
+mkdir -p "${PR_ART}" "${PR_PREV}"
+echo "new-sa6400-payload" >"${PR_ART}/rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2"
+SA_SHA="$(sha256sum "${PR_ART}/rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2" | awk '{print $1}')"
+cat <<EOF >"${PR_ART}/meta-sa6400.env"
+MODEL='SA6400'
+PLATFORM='epyc7002'
+PRODUCTVER='7.4'
+DSM_FULL_VER='7.4-90080'
+KVER='5.10.55'
+KERNEL='custom'
+VIRTIO_BALLOON_STATUS='module (virtio_balloon.ko in initrd-dsm)'
+SMOKE_TEST_STATUS='通过'
+FINAL_IMG_MB='902'
+STAGED_P3_MB='483'
+QCOW2_MB='510'
+QCOW2_COMPRESSION='zstd'
+ARTIFACT_FILE='rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2'
+QCOW2_SHA256='${SA_SHA}'
+DOCKER_DIGEST='wjz304/rr@sha256:test'
+EOF
+cat <<'EOF' >"${PR_PREV}/build-manifest.json"
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "MODEL": "DS920+",
+      "PLATFORM": "geminilake",
+      "PRODUCTVER": "7.4",
+      "DSM_FULL_VER": "7.4-90080",
+      "KVER": "4.4.302",
+      "KERNEL": "official",
+      "VIRTIO_BALLOON_STATUS": "not-found",
+      "SMOKE_TEST_STATUS": "通过",
+      "FINAL_IMG_MB": "870",
+      "STAGED_P3_MB": "450",
+      "QCOW2_MB": "465",
+      "QCOW2_COMPRESSION": "zstd",
+      "ARTIFACT_FILE": "rr-buildroot-ds920p-dsm7.4-90080-official-rr26.9.0.qcow2",
+      "QCOW2_SHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ]
+}
+EOF
+echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  rr-buildroot-ds920p-dsm7.4-90080-official-rr26.9.0.qcow2" >"${PR_PREV}/SHA256SUMS.txt"
+
+EDITION="buildroot" TARGET_MODEL="SA6400" RELEASE_TAG="buildroot-rr-26.9.0-dsm-7.4.1-90080" \
+  RR_TAG="26.9.0" BUILD_SHA="unit-test" DRY_RUN="true" \
+  MOCK_PREV_DIR="${PR_PREV}" \
+  MOCK_EXISTING_ASSETS="rr-buildroot-ds920p-dsm7.4-90080-official-rr26.9.0.qcow2,rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2" \
+  bash "${SCRIPT_DIR}/publish-release.sh" "${PR_ART}" >/dev/null
+
+grep -q "${SA_SHA}  rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2" "${PR_ART}/SHA256SUMS.txt"
+grep -q "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  rr-buildroot-ds920p-dsm7.4-90080-official-rr26.9.0.qcow2" "${PR_ART}/SHA256SUMS.txt"
+grep -q '"MODEL": "SA6400"' "${PR_ART}/build-manifest.json"
+grep -q '"MODEL": "DS920+"' "${PR_ART}/build-manifest.json"
+[ ! -e "${PR_ART}/meta-sa6400.env" ] || { echo "FAIL: meta-sa6400.env not cleaned before upload!" >&2; exit 1; }
+echo "PASS: publish-release.sh single-model asset preservation"
+
 echo "=== All mini & buildroot unit tests PASSED ==="

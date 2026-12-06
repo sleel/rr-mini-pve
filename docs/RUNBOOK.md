@@ -4,8 +4,10 @@
 
 | 版本 | Release 标签前缀 | PVE `local-lvm` 实际落盘占用 | DSM `Update X` / 小版本更新策略 |
 |---|---|---|---|
-| **Buildroot 单平台版**（推荐日常长期使用，适合常跟进安全补丁） | `buildroot-rr-*` | 约 **500–550 MiB** | **永久 2 秒 `direct` 一步直启 + 保留 Buildroot 退路**：平时开关机直接进 DSM 不再二次重启；纯用户态 `Update X` 直接在线升级，遇动内核/跨版本升级执行 `sudo /usr/bin/loader-reboot.sh "boot"`（或开机 GRUB 2 秒内选 `Boot DSM`）过一次 Buildroot 自动重打补丁，并完整保留 7681 网页配置菜单。 |
-| **Mini 纯直启版**（Jun 风格极致省空间） | `mini-rr-*` | 约 **100–120 MiB** | 纯用户态 `Update X` 补丁通常可直接更新（更新前务必先打 PVE 快照）；**切勿**在 DSM 控制面板直接跨大版本或更新内核，升级前需先替换为对应新版 Release 引导盘。 |
+| **Buildroot 单平台版**（推荐日常长期使用，适合常跟进安全补丁） | `buildroot-rr-*` | 约 **480–520 MiB** | **永久 2 秒 `direct` 一步直启 + 保留 Buildroot 退路**：平时开关机直接进 DSM 不再二次重启；纯用户态增量 `Update X` 直接在线升级，遇动内核/跨版本升级执行 `sudo /usr/bin/loader-reboot.sh "boot"`（或开机 GRUB 2 秒内选 `Boot DSM`）过一次 Buildroot 自动重打补丁，并完整保留 7681 网页配置菜单。 |
+| **Mini 纯直启版**（Jun 风格极致省空间） | `mini-rr-*` | 约 **90–115 MiB** | 纯用户态增量 `Update X` 补丁通常可直接更新（更新前务必先打 PVE 快照）；**切勿**在 DSM 控制面板直接跨大版本或更新内核，升级前需先替换为对应新版 Release 引导盘。 |
+
+> **关于 DSM `Update X` 小升级包的重要说明**：群晖发布的很多 `Update X` 安全补丁仅有几十 MB 的增量升级包（`/criticalupdate/`），并没有重新打包完整 `.pat` 固件。因此本仓库 CI 仅跟踪**完整 `.pat` 固件包**与上游 `RROrg/rr` 新版本——遇到纯增量 `Update X` 时**无需等待新引导 Release**，直接沿用现有引导盘在 DSM 控制面板在线更新即可。
 
 ---
 
@@ -13,15 +15,18 @@
 
 以下示例假设虚拟机 ID 为 `200`，存储池为 `local-lvm`，当前引导盘挂载在 `sata0`：
 
-### 第 1 步：在 PVE 宿主机 `/root` 下载或上传并校验完整性
+### 第 1 步：在 PVE 宿主机 `/root` 自动拉取最新 Release（或手动上传）并校验完整性
 ```bash
 cd /root
-# 示例以 Buildroot SA6400 为例（如手动上传到 /root，可跳过两条 curl 直接核对校验和）
-TAG="buildroot-rr-26.9.0-dsm-7.4.1-90080"
-FILE="rr-buildroot-sa6400-dsm7.4-90080-custom-rr26.9.0.qcow2"
-curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/SHA256SUMS.txt"
-curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/${FILE}"
-sha256sum -c SHA256SUMS.txt --ignore-missing
+# 自动查询最新 Buildroot Release 并下载 SHA256SUMS.txt 与 SA6400 镜像（免 GitHub API 403 限流）
+# 如需 Mini 或 DS920+，将 buildroot-rr- 改 mini-rr- 或 sa6400 改 ds920p；若已手动上传到 /root 可跳过前 5 行直接校验
+TAG=$(curl -fsSL "https://github.com/sleel/rr-mini-pve/releases.atom" \
+  | grep -oE 'releases/tag/buildroot-rr-[^"<]+' | head -n1 | sed 's|releases/tag/||')
+[ -n "${TAG}" ] && curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/SHA256SUMS.txt"
+FILE=$(awk '/rr-buildroot-sa6400-.*\.qcow2$/{print $2; exit}' SHA256SUMS.txt)
+echo "目标 Release: ${TAG} / ${FILE}"
+[ -n "${FILE}" ] && curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/${TAG}/${FILE}" \
+  && sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
 ### 第 2 步：优雅关机并解绑旧引导盘（保留作回滚备份）

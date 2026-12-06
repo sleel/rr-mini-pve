@@ -233,6 +233,10 @@ EOF
 # Remove stale grubenv/rsysenv so grub.cfg above is the single source of truth
 sudo rm -f "${WORK_TMP}/dst_p1/boot/grub/grubenv" "${WORK_TMP}/dst_p1/boot/grub/rsysenv"
 
+# Zero unused clusters/blocks on inherited P1 (FAT32) & P2 (ext2) to minimize QCOW2 & PVE LVM-thin footprint
+zero_free_space "${WORK_TMP}/dst_p1"
+zero_free_space "${WORK_TMP}/dst_p2"
+
 sync
 for M in "${WORK_TMP}/src_p1" "${WORK_TMP}/src_p2" "${WORK_TMP}/src_p3" \
          "${WORK_TMP}/dst_p1" "${WORK_TMP}/dst_p2" "${WORK_TMP}/dst_p3"; do
@@ -269,6 +273,10 @@ if [ "${KVER_MAJOR:-4}" -lt 5 ]; then
 fi
 [ -s "${WORK_TMP}/ver_p1/EFI/BOOT/BOOTX64.EFI" ] || [ -s "${WORK_TMP}/ver_p1/EFI/BOOT/bootx64.efi" ] || {
   echo "ERROR: Missing UEFI bootloader EFI/BOOT/BOOTX64.EFI on RR1" >&2
+  exit 1
+}
+[ ! -e "${WORK_TMP}/ver_p1/.rr_zero_fill" ] && [ ! -e "${WORK_TMP}/ver_p2/.rr_zero_fill" ] || {
+  echo "ERROR: Temporary zero-fill marker leaked into image" >&2
   exit 1
 }
 [ -s "${WORK_TMP}/ver_p3/zImage-dsm" ]

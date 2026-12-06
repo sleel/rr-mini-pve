@@ -1,0 +1,541 @@
+name: Build PVE DSM Loaders (Buildroot + Mini)
+
+on:
+  schedule:
+    # Weekly check on Monday 04:00 UTC+8 (Sunday 20:00 UTC)
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: 'Edition(s): all (Buildroot + Mini in one pass), buildroot, or mini'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - 'all'
+          - 'buildroot'
+          - 'mini'
+      target_model:
+        description: 'Target model(s): all (SA6400 + DS920+), SA6400, or DS920+'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - 'all'
+          - 'SA6400'
+          - 'DS920+'
+      dsm_version:
+        description: 'DSM version (latest = auto-track newest full PAT; or pin X.Y e.g. 7.4 / 7.3 / 7.2)'
+        required: false
+        default: 'latest'
+        type: string
+      rr_tag:
+        description: 'Upstream RROrg/rr release tag (latest = newest release)'
+        required: false
+        default: 'latest'
+        type: string
+      force_build:
+        description: 'Force rebuild even if Release tag already exists'
+        required: false
+        default: true
+        type: boolean
+      allow_missing_balloon:
+        description: 'Allow SA6400 build to pass even if virtio_balloon is not detected (emergency override)'
+        required: false
+        default: false
+        type: boolean
+
+# Least-privilege default: deny all; each job declares only what it needs
+permissions: {}
+
+concurrency:
+  group: build-loaders-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Upstream RR & Full DSM PAT Updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      edition: ${{ steps.resolve.outputs.edition }}
+      target_model: ${{ steps.resolve.outputs.target_model }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      rr_tag: ${{ steps.resolve.outputs.rr_tag }}
+      dsm_version: ${{ steps.resolve.outputs.dsm_version }}
+      buildroot_release_tag: ${{ steps.resolve.outputs.buildroot_release_tag }}
+      mini_release_tag: ${{ steps.resolve.outputs.mini_release_tag }}
+      build_buildroot: ${{ steps.resolve.outputs.build_buildroot }}
+      build_mini: ${{ steps.resolve.outputs.build_mini }}
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      allow_missing_balloon: ${{ steps.resolve.outputs.allow_missing_balloon }}
+    steps:
+      - name: Validate inputs and resolve upstream RR & DSM versions
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_EDITION: ${{ inputs.edition || 'all' }}
+          INPUT_TARGET_MODEL: ${{ inputs.target_model || 'all' }}
+          INPUT_RR_TAG: ${{ inputs.rr_tag || 'latest' }}
+          INPUT_DSM_VER: ${{ inputs.dsm_version || 'latest' }}
+          INPUT_FORCE: ${{ inputs.force_build == true }}
+          INPUT_ALLOW_MISSING_BALLOON: ${{ inputs.allow_missing_balloon == true }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "${INPUT_EDITION}" =~ ^(all|buildroot|mini)$ ]]; then
+            echo "ERROR: Invalid edition='${INPUT_EDITION}' (expected all, buildroot, or mini)" >&2
+            exit 1
+          fi
+          if ! [[ "${INPUT_TARGET_MODEL}" =~ ^(all|SA6400|DS920\+)$ ]]; then
+            echo "ERROR: Invalid target_model='${INPUT_TARGET_MODEL}' (expected all, SA6400, or DS920+)" >&2
+            exit 1
+          fi
+          if ! [[ "${INPUT_RR_TAG}" =~ ^(latest|[vV]?[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9]+)?)$ ]]; then
+            echo "ERROR: Invalid rr_tag='${INPUT_RR_TAG}'" >&2
+            exit 1
+          fi
+          if ! [[ "${INPUT_DSM_VER}" =~ ^(latest|[0-9]+\.[0-9]+)$ ]]; then
+            echo "ERROR: Invalid dsm_version='${INPUT_DSM_VER}' (expected 'latest' or 'X.Y')" >&2
+            exit 1
+          fi
+
+          case "${INPUT_TARGET_MODEL}" in
+            all)
+              MATRIX_JSON='{"include":[{"model":"SA6400","slug":"sa6400","kernel":"custom","require_balloon":"true"},{"model":"DS920+","slug":"ds920p","kernel":"official","require_balloon":"false"}]}'
+              ;;
+            SA6400)
+              MATRIX_JSON='{"include":[{"model":"SA6400","slug":"sa6400","kernel":"custom","require_balloon":"true"}]}'
+              ;;
+            DS920+)
+              MATRIX_JSON='{"include":[{"model":"DS920+","slug":"ds920p","kernel":"official","require_balloon":"false"}]}'
+              ;;
+          esac
+
+          if [ "${INPUT_RR_TAG}" = "latest" ]; then
+            RR_TAG=""
+            for ATTEMPT in 1 2 3; do
+              if RR_TAG="$(gh api repos/RROrg/rr/releases/latest --jq '.tag_name' 2>/dev/null | sed 's/^[vV]//')" \
+                 && [ -n "${RR_TAG}" ] && [ "${RR_TAG}" != "null" ]; then
+                break
+              fi
+              [ "${ATTEMPT}" -lt 3 ] || { echo "ERROR: Failed to resolve RROrg/rr latest release via gh api" >&2; exit 1; }
+              sleep $((ATTEMPT * 5))
+            done
+          else
+            RR_TAG="${INPUT_RR_TAG#[vV]}"
+          fi
+          [ -n "${RR_TAG}" ] && [ "${RR_TAG}" != "null" ] || { echo "ERROR: Failed to resolve RR_TAG" >&2; exit 1; }
+
+          PATS_JSON="$(curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --retry 3 \
+            "https://raw.githubusercontent.com/RROrg/rr/${RR_TAG}/docs/pats.json" \
+            || curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --retry 3 \
+            "https://raw.githubusercontent.com/RROrg/rr/main/docs/pats.json")"
+
+          # Preserve full-PAT Update X roll-ups (nano > 0) while ignoring small incremental /criticalupdate/ packs
+          format_pat_ver() {
+            local raw="$1"
+            local base build nano
+            base="$(echo "${raw}" | cut -d'-' -f1)"
+            build="$(echo "${raw}" | cut -d'-' -f2)"
+            nano="$(echo "${raw}" | cut -d'-' -f3)"
+            if [ -n "${nano}" ] && [ "${nano}" != "0" ]; then
+              echo "${base}-${build}u${nano}"
+            else
+              echo "${base}-${build}"
+            fi
+          }
+
+          if [ "${INPUT_DSM_VER}" = "latest" ]; then
+            SA_RAW="$(echo "${PATS_JSON}" | jq -r '.SA6400 | to_entries[] | select((.value.url // "") | test("/criticalupdate/"; "i") | not) | .key' | sort -rV | awk 'NR==1{v=$0} END{print v}')"
+            DS_RAW="$(echo "${PATS_JSON}" | jq -r '."DS920+" | to_entries[] | select((.value.url // "") | test("/criticalupdate/"; "i") | not) | .key' | sort -rV | awk 'NR==1{v=$0} END{print v}')"
+            [ -n "${SA_RAW}" ] && [ -n "${DS_RAW}" ] || { echo "ERROR: Failed to parse full SA6400/DS920+ PAT versions from upstream pats.json" >&2; exit 1; }
+            SA_TOP="$(format_pat_ver "${SA_RAW}")"
+            DS_TOP="$(format_pat_ver "${DS_RAW}")"
+            if [ "${INPUT_TARGET_MODEL}" = "SA6400" ]; then
+              DSM_TAG="${SA_TOP}"
+            elif [ "${INPUT_TARGET_MODEL}" = "DS920+" ]; then
+              DSM_TAG="${DS_TOP}"
+            elif [ "${SA_TOP}" = "${DS_TOP}" ]; then
+              DSM_TAG="${SA_TOP}"
+            else
+              DSM_TAG="sa-${SA_TOP}_ds-${DS_TOP}"
+            fi
+          else
+            DSM_TAG="${INPUT_DSM_VER}"
+          fi
+
+          BUILDROOT_TAG="buildroot-rr-${RR_TAG}-dsm-${DSM_TAG}"
+          MINI_TAG="mini-rr-${RR_TAG}-dsm-${DSM_TAG}"
+
+          check_edition_needed() {
+            local ed="$1" tag="$2"
+            if [ "${INPUT_EDITION}" != "all" ] && [ "${INPUT_EDITION}" != "${ed}" ]; then
+              echo "false"
+              return 0
+            fi
+            local state
+            state="$(gh release view "${tag}" --json isDraft --jq '.isDraft' 2>/dev/null || echo "missing")"
+            if [ "${state}" = "false" ]; then
+              if [ "${EVENT_NAME}" = "schedule" ] || [ "${INPUT_FORCE}" != "true" ]; then
+                echo "false"
+                return 0
+              fi
+            fi
+            echo "true"
+          }
+
+          BUILD_BUILDROOT="$(check_edition_needed "buildroot" "${BUILDROOT_TAG}")"
+          BUILD_MINI="$(check_edition_needed "mini" "${MINI_TAG}")"
+          SHOULD_BUILD="false"
+          if [ "${BUILD_BUILDROOT}" = "true" ] || [ "${BUILD_MINI}" = "true" ]; then
+            SHOULD_BUILD="true"
+          fi
+
+          {
+            echo "edition=${INPUT_EDITION}"
+            echo "target_model=${INPUT_TARGET_MODEL}"
+            echo "matrix=${MATRIX_JSON}"
+            echo "rr_tag=${RR_TAG}"
+            echo "dsm_version=${INPUT_DSM_VER}"
+            echo "buildroot_release_tag=${BUILDROOT_TAG}"
+            echo "mini_release_tag=${MINI_TAG}"
+            echo "build_buildroot=${BUILD_BUILDROOT}"
+            echo "build_mini=${BUILD_MINI}"
+            echo "should_build=${SHOULD_BUILD}"
+            echo "allow_missing_balloon=${INPUT_ALLOW_MISSING_BALLOON}"
+          } >>"${GITHUB_OUTPUT}"
+
+          if [ "${SHOULD_BUILD}" = "false" ]; then
+            {
+              echo "### 上游版本检查（Buildroot + Mini）：均已是最新"
+              echo "- **Buildroot Release**：\`${BUILDROOT_TAG}\`（已发布）"
+              echo "- **Mini Release**：\`${MINI_TAG}\`（已发布）"
+              echo "- **上游 RR 版本**：\`${RR_TAG}\`"
+              echo "- **执行动作**：跳过本次构建。"
+            } >>"${GITHUB_STEP_SUMMARY}"
+          fi
+
+          echo "Resolved: edition=${INPUT_EDITION}, target_model=${INPUT_TARGET_MODEL}, rr_tag=${RR_TAG}, buildroot=${BUILD_BUILDROOT}(${BUILDROOT_TAG}), mini=${BUILD_MINI}(${MINI_TAG}), should_build=${SHOULD_BUILD}"
+
+  build:
+    name: Build & Smoke-Test ${{ matrix.model }} (${{ matrix.kernel }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install host packaging, GRUB & QEMU UEFI smoke-test tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            curl unzip jq util-linux fdisk dosfstools e2fsprogs gzip \
+            grub2-common qemu-system-x86 qemu-utils ovmf
+
+      - name: Download & verify upstream RR image
+        env:
+          RR_TAG: ${{ needs.check.outputs.rr_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p rr work dist-buildroot dist-mini
+          BASE_URL="https://github.com/RROrg/rr/releases/download/${RR_TAG}"
+          ZIP_FILE="rr-${RR_TAG}.img.zip"
+          curl --proto '=https' --tlsv1.2 -fSL --connect-timeout 15 --max-time 600 --retry 3 \
+            "${BASE_URL}/${ZIP_FILE}" -o "${ZIP_FILE}"
+
+          RR_ZIP_SHA256="$(sha256sum "${ZIP_FILE}" | awk '{print $1}')"
+          if curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --retry 2 \
+            "${BASE_URL}/sha256sum" -o upstream.sha256 2>/dev/null; then
+            MATCHED_LINE="$(awk -v f="${ZIP_FILE}" '$2 == f || $2 == ("*" f) { print; exit }' upstream.sha256)"
+            if [ -n "${MATCHED_LINE}" ]; then
+              printf '%s\n' "${MATCHED_LINE}" | sha256sum -c -
+              echo "Upstream sha256sum verification PASSED"
+            else
+              echo "NOTE: Upstream sha256sum did not contain an entry for ${ZIP_FILE}; continuing with recorded SHA-256."
+            fi
+            rm -f upstream.sha256
+          else
+            echo "NOTE: Upstream Release ${RR_TAG} does not publish a sha256sum file; continuing with recorded SHA-256."
+          fi
+
+          echo "RR_ZIP_SHA256=${RR_ZIP_SHA256}" >work/provenance.env
+          echo "Downloaded ${ZIP_FILE} (sha256=${RR_ZIP_SHA256})"
+
+          unzip -o "${ZIP_FILE}" -d rr rr.img
+          rm -f "${ZIP_FILE}"
+
+      - name: Build DSM kernel & ramdisk ONCE inside RR container
+        env:
+          BUILD_BUILDROOT: ${{ needs.check.outputs.build_buildroot }}
+          BUILD_MINI: ${{ needs.check.outputs.build_mini }}
+          RR_TAG: ${{ needs.check.outputs.rr_tag }}
+          TARGET_MODEL: ${{ matrix.model }}
+          TARGET_KERNEL: ${{ matrix.kernel }}
+          TARGET_DSM_VERSION: ${{ needs.check.outputs.dsm_version }}
+          MATRIX_REQUIRE_BALLOON: ${{ matrix.require_balloon }}
+          ALLOW_MISSING_BALLOON: ${{ needs.check.outputs.allow_missing_balloon }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh
+
+          DOCKER_EDITION="all"
+          if [ "${BUILD_BUILDROOT}" = "true" ] && [ "${BUILD_MINI}" != "true" ]; then
+            DOCKER_EDITION="buildroot"
+          elif [ "${BUILD_MINI}" = "true" ] && [ "${BUILD_BUILDROOT}" != "true" ]; then
+            DOCKER_EDITION="mini"
+          fi
+
+          REQUIRE_BALLOON="${MATRIX_REQUIRE_BALLOON}"
+          if [ "${ALLOW_MISSING_BALLOON}" = "true" ]; then
+            REQUIRE_BALLOON="false"
+          fi
+
+          # shellcheck source=/dev/null
+          source scripts/lib-common.sh
+          LOOPX="$(sudo losetup -P -f --show rr/rr.img)"
+          trap 'sudo losetup -d "${LOOPX}" 2>/dev/null || true' EXIT
+          wait_loop_parts "${LOOPX}"
+
+          for ATTEMPT in 1 2 3; do
+            if docker pull "wjz304/rr:${RR_TAG}"; then
+              break
+            fi
+            [ "${ATTEMPT}" -lt 3 ] || { echo "ERROR: docker pull wjz304/rr:${RR_TAG} failed after 3 attempts" >&2; exit 1; }
+            echo "docker pull attempt ${ATTEMPT} failed; retrying in $((ATTEMPT * 10))s..."
+            sleep $((ATTEMPT * 10))
+          done
+
+          DOCKER_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "wjz304/rr:${RR_TAG}" 2>/dev/null || echo "wjz304/rr:${RR_TAG}")"
+          echo "DOCKER_DIGEST=$(printf '%q' "${DOCKER_DIGEST}")" >>work/provenance.env
+          echo "Using container: ${DOCKER_DIGEST} (mode=${DOCKER_EDITION})"
+
+          docker run --rm --privileged \
+            -e TERM="xterm" \
+            -e TARGET_MODEL="${TARGET_MODEL}" \
+            -e TARGET_KERNEL="${TARGET_KERNEL}" \
+            -e TARGET_DSM_VERSION="${TARGET_DSM_VERSION}" \
+            -e LOADER_EDITION="${DOCKER_EDITION}" \
+            -e REQUIRE_VIRTIO_BALLOON="${REQUIRE_BALLOON}" \
+            -e OUT_DIR="/work" \
+            -v "${PWD}/work:/work" \
+            -v "${PWD}/scripts/build-in-docker.sh:/opt/rr/build.sh:ro" \
+            "wjz304/rr:${RR_TAG}" bash build.sh
+
+          sudo chown -R "$(id -u):$(id -g)" work
+
+      - name: Repack Buildroot and/or Mini images (with P1/P2 zero-fill)
+        env:
+          BUILD_BUILDROOT: ${{ needs.check.outputs.build_buildroot }}
+          BUILD_MINI: ${{ needs.check.outputs.build_mini }}
+          SLUG: ${{ matrix.slug }}
+          RR_TAG: ${{ needs.check.outputs.rr_tag }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          # shellcheck disable=SC2154
+          source work/build-meta.env
+
+          if [ "${BUILD_BUILDROOT}" = "true" ]; then
+            cp work/build-meta.env work/meta-buildroot.env
+            echo "LOADER_EDITION='buildroot'" >>work/meta-buildroot.env
+            BR_IMG="rr-buildroot-${SLUG}-dsm${DSM_FULL_VER}-${KERNEL}-rr${RR_TAG}.img"
+            echo "IMG_NAME=$(printf '%q' "${BR_IMG}")" >>work/meta-buildroot.env
+            bash scripts/repack-buildroot.sh \
+              "rr/rr.img" \
+              "work/grub.img.gz" \
+              "work/meta-buildroot.env" \
+              "dist-buildroot/${BR_IMG}"
+          fi
+
+          if [ "${BUILD_MINI}" = "true" ]; then
+            cp work/build-meta.env work/meta-mini.env
+            echo "LOADER_EDITION='mini'" >>work/meta-mini.env
+            MINI_IMG="rr-mini-${SLUG}-dsm${DSM_FULL_VER}-${KERNEL}-rr${RR_TAG}.img"
+            echo "IMG_NAME=$(printf '%q' "${MINI_IMG}")" >>work/meta-mini.env
+            bash scripts/repack-mini.sh \
+              "rr/rr.img" \
+              "work/grub.img.gz" \
+              "work/meta-mini.env" \
+              "dist-mini/${MINI_IMG}"
+          fi
+
+          # Free the 4GB upstream raw image before QEMU smoke tests & zstd conversion
+          rm -rf rr
+
+      - name: Run QEMU + OVMF UEFI boot smoke tests
+        env:
+          BUILD_BUILDROOT: ${{ needs.check.outputs.build_buildroot }}
+          BUILD_MINI: ${{ needs.check.outputs.build_mini }}
+        run: |
+          set -euo pipefail
+          if [ "${BUILD_BUILDROOT}" = "true" ]; then
+            # shellcheck source=/dev/null
+            # shellcheck disable=SC2154
+            source work/meta-buildroot.env
+            bash scripts/smoke-test-qemu.sh "dist-buildroot/${IMG_NAME}" "work/meta-buildroot.env" 150 buildroot "work/smoke-logs/buildroot"
+            echo "SMOKE_TEST_STATUS='通过（双轮 QEMU OVMF：永久直启 DSM + loader-reboot 进 Buildroot）'" >>work/meta-buildroot.env
+          fi
+
+          if [ "${BUILD_MINI}" = "true" ]; then
+            # shellcheck source=/dev/null
+            # shellcheck disable=SC2154
+            source work/meta-mini.env
+            bash scripts/smoke-test-qemu.sh "dist-mini/${IMG_NAME}" "work/meta-mini.env" 120 direct "work/smoke-logs/mini"
+            echo "SMOKE_TEST_STATUS='通过（QEMU q35 + OVMF UEFI + AHCI SATA + virtio-scsi + virtio-balloon）'" >>work/meta-mini.env
+          fi
+
+      - name: Upload QEMU serial logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-logs-${{ matrix.slug }}
+          path: work/smoke-logs/**
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Convert to zstd-compressed QCOW2 & record checksums
+        env:
+          BUILD_BUILDROOT: ${{ needs.check.outputs.build_buildroot }}
+          BUILD_MINI: ${{ needs.check.outputs.build_mini }}
+          SLUG: ${{ matrix.slug }}
+        run: |
+          set -euo pipefail
+
+          convert_edition() {
+            local dist_dir="$1"
+            local meta_file="$2"
+            # shellcheck source=/dev/null
+            # shellcheck disable=SC2154
+            source "${meta_file}"
+
+            local qcow2_name="${IMG_NAME%.img}.qcow2"
+            local raw_sha qcow2_mb qcow2_sha
+            raw_sha="$(sha256sum "${dist_dir}/${IMG_NAME}" | awk '{print $1}')"
+
+            qemu-img convert -f raw -O qcow2 -c -o compression_type=zstd \
+              "${dist_dir}/${IMG_NAME}" "${dist_dir}/${qcow2_name}"
+            qemu-img check "${dist_dir}/${qcow2_name}"
+            qemu-img info --output=json "${dist_dir}/${qcow2_name}" \
+              | jq -e '.["format-specific"].data["compression-type"] == "zstd"' >/dev/null
+            rm -f "${dist_dir}/${IMG_NAME}"
+
+            qcow2_mb="$(du -m "${dist_dir}/${qcow2_name}" | awk '{print $1}')"
+            qcow2_sha="$(sha256sum "${dist_dir}/${qcow2_name}" | awk '{print $1}')"
+            (cd "${dist_dir}" && sha256sum "${qcow2_name}" >"${qcow2_name}.sha256")
+
+            cat work/provenance.env >>"${meta_file}"
+            {
+              echo "ARTIFACT_FILE=$(printf '%q' "${qcow2_name}")"
+              echo "QCOW2_COMPRESSION='zstd'"
+              echo "QCOW2_MB=$(printf '%q' "${qcow2_mb}")"
+              echo "RAW_SHA256=$(printf '%q' "${raw_sha}")"
+              echo "QCOW2_SHA256=$(printf '%q' "${qcow2_sha}")"
+            } >>"${meta_file}"
+
+            cp "${meta_file}" "${dist_dir}/meta-${SLUG}.env"
+            ls -lh "${dist_dir}/"
+          }
+
+          if [ "${BUILD_BUILDROOT}" = "true" ]; then
+            convert_edition "dist-buildroot" "work/meta-buildroot.env"
+          fi
+          if [ "${BUILD_MINI}" = "true" ]; then
+            convert_edition "dist-mini" "work/meta-mini.env"
+          fi
+
+      - name: Upload verified Buildroot artifact
+        if: needs.check.outputs.build_buildroot == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: buildroot-${{ matrix.slug }}
+          path: dist-buildroot/*
+          retention-days: 7
+
+      - name: Upload verified Mini artifact
+        if: needs.check.outputs.build_mini == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mini-${{ matrix.slug }}
+          path: dist-mini/*
+          retention-days: 7
+
+  release-buildroot:
+    name: Publish Production Release (buildroot)
+    needs: [check, build]
+    if: needs.check.outputs.build_buildroot == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download verified Buildroot artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: buildroot-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish Buildroot Release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EDITION: buildroot
+          TARGET_MODEL: ${{ needs.check.outputs.target_model }}
+          RELEASE_TAG: ${{ needs.check.outputs.buildroot_release_tag }}
+          RR_TAG: ${{ needs.check.outputs.rr_tag }}
+          BUILD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/publish-release.sh
+          bash scripts/publish-release.sh artifacts
+
+  release-mini:
+    name: Publish Production Release (mini)
+    needs: [check, build]
+    if: needs.check.outputs.build_mini == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download verified Mini artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: mini-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish Mini Release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EDITION: mini
+          TARGET_MODEL: ${{ needs.check.outputs.target_model }}
+          RELEASE_TAG: ${{ needs.check.outputs.mini_release_tag }}
+          RR_TAG: ${{ needs.check.outputs.rr_tag }}
+          BUILD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/publish-release.sh
+          bash scripts/publish-release.sh artifacts
