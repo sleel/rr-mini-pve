@@ -533,12 +533,12 @@ jobs:
           cd /root
           sha256sum -c SHA256SUMS.txt --ignore-missing
 
-          # 2. 直接导入引导盘（免解压，替换 <VMID> 与 <STORAGE>，如 200 和 local-lvm）并挂为 sata0
-          qm importdisk <VMID> /root/<FILE.qcow2> <STORAGE>
-          qm set <VMID> --sata0 <STORAGE>:vm-<VMID>-disk-N,discard=on --boot order=sata0
+          # 2. 免解压直接导入引导盘并自动挂为 sata0（只需改 200、文件名与 local-lvm）
+          BOOT=$(qm importdisk 200 /root/<FILE.qcow2> local-lvm | sed -n "s/.*'\(.*\)'.*/\1/p")
+          qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
 
           # 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
-          qm set <VMID> --scsihw virtio-scsi-single --scsi0 <STORAGE>:32,ssd=1,discard=on
+          qm set 200 --scsihw virtio-scsi-single --scsi0 local-lvm:32,ssd=1,discard=on
           ```
           EOF
 

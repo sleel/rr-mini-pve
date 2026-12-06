@@ -28,15 +28,13 @@ qm shutdown 200 --timeout 120
 qm set 200 --delete sata0
 ```
 
-### 第 3 步：免解压直接导入引导盘（及全新装机挂载 32G `scsi0` 数据盘）并开机
+### 第 3 步：免解压直接导入引导盘（自动识别卷名，及可选挂载 32G `scsi0` 数据盘）并开机
 ```bash
-# 1. 免解压直接导入 .qcow2 引导盘（替换为实际文件名）
-qm importdisk 200 /root/<FILE.qcow2> local-lvm
+# 1. 免解压直接导入 .qcow2 引导盘并自动挂为 sata0（替换文件名、200 与 local-lvm）
+BOOT=$(qm importdisk 200 /root/<FILE.qcow2> local-lvm | sed -n "s/.*'\(.*\)'.*/\1/p")
+qm set 200 --sata0 "${BOOT},discard=on" --boot order=sata0
 
-# 2. 将下方 vm-200-disk-N 替换为 qm importdisk 输出的新卷名，挂为 sata0 并设为首启动项
-qm set 200 --sata0 local-lvm:vm-200-disk-N,discard=on --boot order=sata0
-
-# 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
+# 2. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
 # qm set 200 --scsihw virtio-scsi-single --scsi0 local-lvm:32,ssd=1,discard=on
 
 qm start 200
