@@ -186,7 +186,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             curl unzip jq util-linux fdisk dosfstools e2fsprogs gzip \
-            grub2-common qemu-system-x86 ovmf
+            grub2-common qemu-system-x86 qemu-utils ovmf
 
       - name: Download & verify upstream RR image
         env:
@@ -333,7 +333,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-      - name: Compress artifact & record checksums
+      - name: Convert to compressed QCOW2 & record checksums
         env:
           SLUG: ${{ matrix.slug }}
         run: |
@@ -345,20 +345,22 @@ jobs:
           # shellcheck disable=SC2154
           source work/build-meta.env
 
+          QCOW2_NAME="${IMG_NAME%.img}.qcow2"
           RAW_SHA256="$(sha256sum "dist/${IMG_NAME}" | awk '{print $1}')"
-          gzip -9 -c "dist/${IMG_NAME}" >"dist/${IMG_NAME}.gz"
+          qemu-img convert -f raw -O qcow2 -c "dist/${IMG_NAME}" "dist/${QCOW2_NAME}"
+          qemu-img check "dist/${QCOW2_NAME}"
           rm -f "dist/${IMG_NAME}"
 
-          GZ_MB="$(du -m "dist/${IMG_NAME}.gz" | awk '{print $1}')"
-          GZ_SHA256="$(sha256sum "dist/${IMG_NAME}.gz" | awk '{print $1}')"
-          (cd dist && sha256sum "${IMG_NAME}.gz" >"${IMG_NAME}.gz.sha256")
+          QCOW2_MB="$(du -m "dist/${QCOW2_NAME}" | awk '{print $1}')"
+          QCOW2_SHA256="$(sha256sum "dist/${QCOW2_NAME}" | awk '{print $1}')"
+          (cd dist && sha256sum "${QCOW2_NAME}" >"${QCOW2_NAME}.sha256")
 
           cat work/provenance.env >>work/build-meta.env
           {
-            echo "ARTIFACT_FILE=$(printf '%q' "${IMG_NAME}.gz")"
-            echo "GZ_MB=$(printf '%q' "${GZ_MB}")"
+            echo "ARTIFACT_FILE=$(printf '%q' "${QCOW2_NAME}")"
+            echo "QCOW2_MB=$(printf '%q' "${QCOW2_MB}")"
             echo "RAW_SHA256=$(printf '%q' "${RAW_SHA256}")"
-            echo "GZ_SHA256=$(printf '%q' "${GZ_SHA256}")"
+            echo "QCOW2_SHA256=$(printf '%q' "${QCOW2_SHA256}")"
           } >>work/build-meta.env
 
           cp work/build-meta.env "dist/meta-${SLUG}.env"
@@ -386,13 +388,7 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Install qemu-utils for companion 32G sparse data disk
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-utils
-
-      - name: Generate 32G data disk, SHA256SUMS, build-manifest.json & publish Release atomically
+      - name: Generate SHA256SUMS, build-manifest.json & publish Release atomically
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -406,10 +402,7 @@ jobs:
           [ -f artifacts/meta-sa6400.env ] || { echo "ERROR: Missing SA6400 metadata" >&2; exit 1; }
           [ -f artifacts/meta-ds920p.env ] || { echo "ERROR: Missing DS920+ metadata" >&2; exit 1; }
 
-          # Generate companion 32G thin/sparse QCOW2 data disk (~196 KB on disk, 0% initial LVM-thin allocation)
-          qemu-img create -f qcow2 artifacts/dsm-data-32g.qcow2 32G
-          (cd artifacts && sha256sum dsm-data-32g.qcow2 >dsm-data-32g.qcow2.sha256)
-          (cd artifacts && sha256sum -- *.img.gz dsm-data-32g.qcow2 >SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          (cd artifacts && sha256sum -- *.qcow2 >SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh artifacts/
 
           python3 - <<'PYEOF'
@@ -436,11 +429,6 @@ jobs:
               "built_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "workflow_commit": os.environ["BUILD_SHA"],
               "workflow_run_url": os.environ["RUN_URL"],
-              "companion_data_disk": {
-                  "file": "dsm-data-32g.qcow2",
-                  "format": "qcow2",
-                  "virtual_size": "32G",
-              },
               "targets": targets,
           }
           with open('artifacts/build-manifest.json', 'w', encoding='utf-8') as f:
@@ -480,7 +468,7 @@ jobs:
           - **构建容器摘要**：\`${SA_DOCKER}\`
           - **CI 自动验证**：${VERIFY_DESC}
 
-          | 机型 | DSM 版本 | 内核 | \`virtio_balloon\` | UEFI 启动冒烟测试 | 虚拟盘 / 实际占用 | \`.img.gz\` 大小 | 镜像文件名 |
+          | 机型 | DSM 版本 | 内核 | \`virtio_balloon\` | UEFI 启动冒烟测试 | 虚拟盘 / 实际占用 | \`.qcow2\` 大小 | 镜像文件名 |
           |---|---|---|---|---|---|---|---|
           EOF
 
@@ -498,7 +486,7 @@ jobs:
             else
               DISK_COL="${FINAL_IMG_MB} MiB"
             fi
-            echo "| **${MODEL}** (\`${PLATFORM}\`) | \`${DSM_FULL_VER}\` | \`${KVER}\` (\`${KERNEL}\`) | ${BALLOON_CN} | ${SMOKE_TEST_STATUS} | ${DISK_COL} | ${GZ_MB} MiB | \`${ARTIFACT_FILE}\` |" >>release-notes.md
+            echo "| **${MODEL}** (\`${PLATFORM}\`) | \`${DSM_FULL_VER}\` | \`${KVER}\` (\`${KERNEL}\`) | ${BALLOON_CN} | ${SMOKE_TEST_STATUS} | ${DISK_COL} | ${QCOW2_MB} MiB | \`${ARTIFACT_FILE}\` |" >>release-notes.md
           done
 
           if [ "${SA_VER}" != "${DS_VER}" ]; then
@@ -535,22 +523,22 @@ jobs:
 
           cat <<'EOF' >>release-notes.md
 
-          ### 配套第二块数据盘（开箱即用，免手动新建）
-          - 本次 Release 同步附带 **`dsm-data-32g.qcow2`**（32 GB 精简稀疏 QCOW2 数据盘，文件仅约 **196 KB**），专为 Proxmox VE 设计：下载几乎不占 `/tmp` 空间，通过 `qm importdisk` 导入 `local-lvm` 时初始物理占用为 `0%`，直接挂为 `scsi0`（SSD 仿真 + `discard=on`）或 `sata1` 即可安装 DSM。
-          - 引导已内置 **`hdddb` + `diskcompat`**（消除虚拟盘/第三方盘兼容性警告）与 **`nomodeset video=efifb:off`**（开机后在 PVE 控制台常驻显示 `rr-mini-pve` 专属信息画面，不再清屏变黑屏光标）。
+          ### 内置 PVE 专属优化
+          - 采用**压缩稀疏 `.qcow2` 格式**：传到 PVE `/root` 后**无需解压**，`qm importdisk` 直接导入 `local-lvm`（自动转为原生 LVM-thin 块设备，零性能损耗，不占额外 `/root` 临时空间）。
+          - 已内置 **`hdddb` + `diskcompat`**（消除虚拟盘/第三方盘兼容性警告）与 **`nomodeset video=efifb:off`**（开机后在 PVE 控制台常驻显示 `rr-mini-pve` 专属信息画面，不再清屏变黑屏光标）。
 
-          ### Proxmox VE 校验与一键导入示例
+          ### Proxmox VE 校验与导入示例（`/root` 免解压直导）
           ```bash
-          # 1. 下载 SHA256SUMS.txt、目标引导 .img.gz 与配套数据盘 dsm-data-32g.qcow2 并核对完整性
+          # 1. 上传或下载到 /root 后先核对完整性
+          cd /root
           sha256sum -c SHA256SUMS.txt --ignore-missing
 
-          # 2. 导入第 1 块盘（引导盘 -> 挂为 sata0,discard=on）
-          gzip -dc <FILE.img.gz> > /tmp/rr-boot.img
-          qm importdisk <VMID> /tmp/rr-boot.img <STORAGE>
-          rm -f /tmp/rr-boot.img
+          # 2. 直接导入引导盘（免解压，替换 <VMID> 与 <STORAGE>，如 200 和 local-lvm）并挂为 sata0
+          qm importdisk <VMID> /root/<FILE.qcow2> <STORAGE>
+          qm set <VMID> --sata0 <STORAGE>:vm-<VMID>-disk-N,discard=on --boot order=sata0
 
-          # 3. （全新装机可选）导入第 2 块盘（32G 精简数据盘 -> 挂为 scsi0,ssd=1,discard=on 或 sata1）
-          qm importdisk <VMID> dsm-data-32g.qcow2 <STORAGE>
+          # 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
+          qm set <VMID> --scsihw virtio-scsi-single --scsi0 <STORAGE>:32,ssd=1,discard=on
           ```
           EOF
 

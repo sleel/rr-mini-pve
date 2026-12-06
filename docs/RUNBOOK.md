@@ -13,13 +13,11 @@
 
 以下示例假设虚拟机 ID 为 `200`，存储池为 `local-lvm`，当前引导盘挂载在 `sata0`：
 
-### 第 1 步：在 PVE 宿主机下载并校验镜像完整性
+### 第 1 步：在 PVE 宿主机 `/root` 下载或上传并校验完整性
 ```bash
-cd /tmp
+cd /root
 curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/SHA256SUMS.txt"
-curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/<FILE.img.gz>"
-# 如需全新装机一起导入第二块 32G 数据盘（仅 ~196 KB），一并下载：
-curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/dsm-data-32g.qcow2"
+curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/<FILE.qcow2>"
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
@@ -30,19 +28,16 @@ qm shutdown 200 --timeout 120
 qm set 200 --delete sata0
 ```
 
-### 第 3 步：解压导入新引导盘（及可选 32G 数据盘）并开机
+### 第 3 步：免解压直接导入引导盘（及全新装机挂载 32G `scsi0` 数据盘）并开机
 ```bash
-gzip -dc /tmp/<FILE.img.gz> > /tmp/rr-boot.img
-qm importdisk 200 /tmp/rr-boot.img local-lvm
-rm -f /tmp/rr-boot.img
+# 1. 免解压直接导入 .qcow2 引导盘（替换为实际文件名）
+qm importdisk 200 /root/<FILE.qcow2> local-lvm
 
-# 将下方 vm-200-disk-N 替换为 qm importdisk 输出的新卷名
-qm set 200 --sata0 local-lvm:vm-200-disk-N,discard=on
-qm set 200 --boot order=sata0
+# 2. 将下方 vm-200-disk-N 替换为 qm importdisk 输出的新卷名，挂为 sata0 并设为首启动项
+qm set 200 --sata0 local-lvm:vm-200-disk-N,discard=on --boot order=sata0
 
-# （全新装机可选）导入配套 32G 精简稀疏数据盘，挂为 scsi0（SSD 仿真 + Discard）：
-# qm importdisk 200 /tmp/dsm-data-32g.qcow2 local-lvm
-# qm set 200 --scsi0 local-lvm:vm-200-disk-M,ssd=1,discard=on
+# 3. （全新装机可选）一键挂载第二块 32G SSD 仿真数据盘（scsi0，LVM-thin 零预占）
+# qm set 200 --scsihw virtio-scsi-single --scsi0 local-lvm:32,ssd=1,discard=on
 
 qm start 200
 ```

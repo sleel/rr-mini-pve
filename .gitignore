@@ -5,6 +5,7 @@ rr/
 *.img
 *.img.gz
 *.img.zip
+*.qcow2
 *.sha256
 *.log
 .DS_Store

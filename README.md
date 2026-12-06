@@ -3,10 +3,10 @@
 面向 **Proxmox VE (KVM)** 的企业生产级精简群晖引导 CI/CD 构建仓库。  
 基于上游 [RROrg/rr](https://github.com/RROrg/rr) 官方容器自动编译，提供**两条完全独立、支持定时自动检测与手动触发的 GitHub Actions 生产线**，便于在 32GB 小硬盘 PVE 宿主机上并行评估并长期稳定使用：
 
-| 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.img.gz` 下载大小 | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
+| 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.qcow2` 下载大小（免解压） | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
 |---|---|---|---|---|---|
-| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~820–860 MiB / **~490–530 MiB** | ~465–515 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
-| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~214 MiB / **~100–120 MiB** | ~90–100 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
+| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~820–860 MiB / **~490–530 MiB** | ~470–515 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
+| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~214 MiB / **~100–120 MiB** | ~90–105 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
 | *对比：官方全量 RR* | *—* | *3.5–3.6 GB / **~2.0–3.0 GB*** | *~1.2 GB* | *完整支持* | *完整保留* |
 
 两条生产线均并行构建 2 个机型：
@@ -26,7 +26,7 @@ flowchart LR
   W2 --> R2["GitHub Release\nbuildroot-rr-*-dsm-*"]
 ```
 
-- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、以及 `vmtools` + `hdddb` 消除虚拟盘兼容性警告），并随每次 Release 附带 32 GB 精简稀疏数据盘 `dsm-data-32g.qcow2`（~196 KB）。
+- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、以及 `vmtools` + `hdddb` 消除虚拟盘兼容性警告），并直接输出免解压压缩 `.qcow2` 镜像，适配小容量 `/root` 宿主机直导 `local-lvm`。
 - **定时错峰 + Tag 隔离 + DRY 复用**：[build-mini-loader.yml](.github/workflows/build-mini-loader.yml) 与 [build-buildroot-loader.yml](.github/workflows/build-buildroot-loader.yml) 均为轻量入口，统一复用同一份生产级流水线 [_reusable-build.yml](.github/workflows/_reusable-build.yml)，彻底消除配置漂移；`mini-rr-*` 与 `buildroot-rr-*` 独立判断上游 RR / DSM（含 `Update X`）更新，互不覆盖。
 - **单平台极致裁剪（Buildroot 版）**：先执行上游 `menu.sh onePlatform` 并整目录保留 `RR3`（排除 `dl/`），再仅做两项定向瘦身（删未启用的另一套内核树 + 删未启用的非 `system: true` 插件），并预留 ≥ 256 MiB 空余空间满足 RR 重编需求（全零块在 PVE `local-lvm` 不占物理空间）。
 
