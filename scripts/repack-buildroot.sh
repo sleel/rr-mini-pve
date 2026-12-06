@@ -220,20 +220,28 @@ fi
 
 GRUBENV_DST="${WORK_TMP}/dst_p1/boot/grub/grubenv"
 RSYSENV_DST="${WORK_TMP}/dst_p1/boot/grub/rsysenv"
+GRUBCFG_DST="${WORK_TMP}/dst_p1/boot/grub/grub.cfg"
+
+# Inject unmistakable rr-mini-pve banner into GRUB directboot entry (persists across Update X & boot.sh refreshes)
+if [ -f "${GRUBCFG_DST}" ] && grep -q 'echo "RRVersion:' "${GRUBCFG_DST}" && ! grep -q 'rr-mini-pve' "${GRUBCFG_DST}"; then
+  sudo sed -i '/echo "RRVersion:/i\      echo "================================================================"\n      echo " rr-mini-pve (Buildroot) | https://github.com/sleel/rr-mini-pve"\n      echo "================================================================"' "${GRUBCFG_DST}"
+fi
+
 sudo rm -f "${GRUBENV_DST}"
 sudo grub-editenv "${GRUBENV_DST}" create
 sudo grub-editenv "${GRUBENV_DST}" set \
   next_entry="direct" \
+  linux_gfx_mode="keep" \
   dsm_cmdline="${FINAL_CMDLINE}"
 
-# Always write a clean PVE rsysenv (replacing the CI Docker container's host CPU/DMI/RAM banner
-# written by boot.sh during build, while staying well within GRUB's 1024-byte grubenv budget).
-# Subsequent reboots through RR Buildroot on the target PVE VM will refresh rsysenv with real VM info.
+# Always write a clean PVE rsysenv with rr-mini-pve branding (replacing the CI Docker container's
+# host CPU/DMI/RAM banner, while staying well within GRUB's 1024-byte grubenv budget).
+# Subsequent reboots through RR Buildroot on the target PVE VM will refresh hardware fields with real VM info.
 sudo rm -f "${RSYSENV_DST}"
 sudo grub-editenv "${RSYSENV_DST}" create
 sudo grub-editenv "${RSYSENV_DST}" set \
-  rr_version="RR v${RR_VERSION}" \
-  rr_booting="Boot Type: [UEFI] [SATA DoM]" \
+  rr_version="rr-mini-pve (Buildroot) | RR v${RR_VERSION}" \
+  rr_booting="Boot Type: [UEFI] [SATA DoM] | PVE KVM" \
   dsm_model="${MODEL}(${PLATFORM})" \
   dsm_version="${DSM_FULL_VER}" \
   dsm_kernel="${KERNEL}" \
@@ -264,9 +272,11 @@ sudo mount -o ro "${LOOP_VER}p2" "${WORK_TMP}/ver_p2"
 sudo mount -o ro "${LOOP_VER}p3" "${WORK_TMP}/ver_p3"
 
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^next_entry=direct$'
+grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q '^linux_gfx_mode=keep$'
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/grubenv" list | grep -q 'mev=kvm'
 [ -s "${WORK_TMP}/ver_p1/boot/grub/rsysenv" ] || { echo "ERROR: Missing rsysenv on RR1" >&2; exit 1; }
 grub-editenv "${WORK_TMP}/ver_p1/boot/grub/rsysenv" list | grep -q '^sys_mev=kvm$'
+grub-editenv "${WORK_TMP}/ver_p1/boot/grub/rsysenv" list | grep -q 'rr-mini-pve'
 [ -s "${WORK_TMP}/ver_p1/EFI/BOOT/BOOTX64.EFI" ] || [ -s "${WORK_TMP}/ver_p1/EFI/BOOT/bootx64.efi" ] || {
   echo "ERROR: Missing UEFI bootloader EFI/BOOT/BOOTX64.EFI on RR1" >&2
   exit 1

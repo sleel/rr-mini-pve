@@ -18,6 +18,8 @@
 cd /tmp
 curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/SHA256SUMS.txt"
 curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/<FILE.img.gz>"
+# 如需全新装机一起导入第二块 32G 数据盘（仅 ~196 KB），一并下载：
+curl -fSLO "https://github.com/sleel/rr-mini-pve/releases/download/<TAG>/dsm-data-32g.qcow2"
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
@@ -28,7 +30,7 @@ qm shutdown 200 --timeout 120
 qm set 200 --delete sata0
 ```
 
-### 第 3 步：解压导入新引导盘并开机
+### 第 3 步：解压导入新引导盘（及可选 32G 数据盘）并开机
 ```bash
 gzip -dc /tmp/<FILE.img.gz> > /tmp/rr-boot.img
 qm importdisk 200 /tmp/rr-boot.img local-lvm
@@ -37,6 +39,11 @@ rm -f /tmp/rr-boot.img
 # 将下方 vm-200-disk-N 替换为 qm importdisk 输出的新卷名
 qm set 200 --sata0 local-lvm:vm-200-disk-N,discard=on
 qm set 200 --boot order=sata0
+
+# （全新装机可选）导入配套 32G 精简稀疏数据盘，挂为 scsi0（SSD 仿真 + Discard）：
+# qm importdisk 200 /tmp/dsm-data-32g.qcow2 local-lvm
+# qm set 200 --scsi0 local-lvm:vm-200-disk-M,ssd=1,discard=on
+
 qm start 200
 ```
 

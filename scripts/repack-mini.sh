@@ -194,16 +194,27 @@ if [ -e /microcode.img ]; then
   set MCI="/microcode.img"
 fi
 
-menuentry 'Boot ${MODEL} DSM ${DSM_FULL_VER} (Direct / ${KERNEL})' \${menuentry_id_option} direct {
+menuentry 'Boot ${MODEL} DSM ${DSM_FULL_VER} (rr-mini-pve Direct / ${KERNEL})' \${menuentry_id_option} direct {
   set gfxpayload=keep
-  echo "RR Mini Direct-Boot (RR v${RR_VERSION})"
+  echo "================================================================"
+  echo " rr-mini-pve (Mini Direct-Boot) | RR v${RR_VERSION}"
+  echo " Repo: https://github.com/sleel/rr-mini-pve"
+  echo "================================================================"
+  echo -n "Boot Time: "; date
+  echo ""
   echo "Model:   ${MODEL} (${PLATFORM})"
   echo "Version: DSM ${DSM_FULL_VER} (Kernel ${KVER}, ${KERNEL})"
+  echo "Balloon: ${VIRTIO_BALLOON_STATUS:-unknown}"
+  echo "MEV:     kvm (Proxmox VE)"
+  echo "Cmdline:"
+  echo "\${efi_opt} ${FINAL_CMDLINE}"
+  echo ""
   echo "Loading DSM kernel..."
   linux /zImage-dsm \${efi_opt} ${FINAL_CMDLINE}
   echo "Loading DSM initramfs..."
   initrd \${MCI} /initrd-dsm
-  echo "Booting DSM..."
+  echo "Booting..."
+  echo "Access http://find.synology.com/ to connect the DSM via web."
 }
 
 menuentry 'Force re-install ${MODEL} DSM (Junior)' \${menuentry_id_option} junior {

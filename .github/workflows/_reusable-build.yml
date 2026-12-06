@@ -386,7 +386,13 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS, build-manifest.json & publish Release atomically
+      - name: Install qemu-utils for companion 32G sparse data disk
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-utils
+
+      - name: Generate 32G data disk, SHA256SUMS, build-manifest.json & publish Release atomically
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -397,12 +403,14 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          ls -lh artifacts/
-
           [ -f artifacts/meta-sa6400.env ] || { echo "ERROR: Missing SA6400 metadata" >&2; exit 1; }
           [ -f artifacts/meta-ds920p.env ] || { echo "ERROR: Missing DS920+ metadata" >&2; exit 1; }
 
-          (cd artifacts && sha256sum -- *.img.gz >SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          # Generate companion 32G thin/sparse QCOW2 data disk (~196 KB on disk, 0% initial LVM-thin allocation)
+          qemu-img create -f qcow2 artifacts/dsm-data-32g.qcow2 32G
+          (cd artifacts && sha256sum dsm-data-32g.qcow2 >dsm-data-32g.qcow2.sha256)
+          (cd artifacts && sha256sum -- *.img.gz dsm-data-32g.qcow2 >SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          ls -lh artifacts/
 
           python3 - <<'PYEOF'
           import json, os, shlex, datetime
@@ -428,6 +436,11 @@ jobs:
               "built_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "workflow_commit": os.environ["BUILD_SHA"],
               "workflow_run_url": os.environ["RUN_URL"],
+              "companion_data_disk": {
+                  "file": "dsm-data-32g.qcow2",
+                  "format": "qcow2",
+                  "virtual_size": "32G",
+              },
               "targets": targets,
           }
           with open('artifacts/build-manifest.json', 'w', encoding='utf-8') as f:
@@ -522,15 +535,22 @@ jobs:
 
           cat <<'EOF' >>release-notes.md
 
-          ### Proxmox VE 校验与导入示例
+          ### 配套第二块数据盘（开箱即用，免手动新建）
+          - 本次 Release 同步附带 **`dsm-data-32g.qcow2`**（32 GB 精简稀疏 QCOW2 数据盘，文件仅约 **196 KB**），专为 Proxmox VE 设计：下载几乎不占 `/tmp` 空间，通过 `qm importdisk` 导入 `local-lvm` 时初始物理占用为 `0%`，直接挂为 `scsi0`（SSD 仿真 + `discard=on`）或 `sata1` 即可安装 DSM。
+          - 引导已内置 **`hdddb` + `diskcompat`**（消除虚拟盘/第三方盘兼容性警告）与 **`nomodeset video=efifb:off`**（开机后在 PVE 控制台常驻显示 `rr-mini-pve` 专属信息画面，不再清屏变黑屏光标）。
+
+          ### Proxmox VE 校验与一键导入示例
           ```bash
-          # 1. 下载 SHA256SUMS.txt 与目标 .img.gz 后先核对完整性
+          # 1. 下载 SHA256SUMS.txt、目标引导 .img.gz 与配套数据盘 dsm-data-32g.qcow2 并核对完整性
           sha256sum -c SHA256SUMS.txt --ignore-missing
 
-          # 2. 解压并导入为虚拟机磁盘（替换 <VMID> 与 <STORAGE>，如 local-lvm）
+          # 2. 导入第 1 块盘（引导盘 -> 挂为 sata0,discard=on）
           gzip -dc <FILE.img.gz> > /tmp/rr-boot.img
           qm importdisk <VMID> /tmp/rr-boot.img <STORAGE>
           rm -f /tmp/rr-boot.img
+
+          # 3. （全新装机可选）导入第 2 块盘（32G 精简数据盘 -> 挂为 scsi0,ssd=1,discard=on 或 sata1）
+          qm importdisk <VMID> dsm-data-32g.qcow2 <STORAGE>
           ```
           EOF
 

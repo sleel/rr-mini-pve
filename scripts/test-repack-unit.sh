@@ -67,7 +67,7 @@ sudo mount "${LOOP_DEV}p3" "${WORK_TMP}/m3"
 
 sudo mkdir -p "${WORK_TMP}/m1/boot/grub" "${WORK_TMP}/m1/EFI/BOOT"
 echo "dummy-efi" | sudo tee "${WORK_TMP}/m1/EFI/BOOT/BOOTX64.EFI" >/dev/null
-echo "dummy-grub" | sudo tee "${WORK_TMP}/m1/boot/grub/grub.cfg" >/dev/null
+printf 'menuentry direct {\n      echo "RRVersion: ${rr_version}"\n}\n' | sudo tee "${WORK_TMP}/m1/boot/grub/grub.cfg" >/dev/null
 sudo grub-editenv "${WORK_TMP}/m1/boot/grub/rsysenv" create
 sudo grub-editenv "${WORK_TMP}/m1/boot/grub/rsysenv" set rr_version="DOCKER_RUNNER_STALE_MARKER" sys_mev="hyperv"
 echo "dummy-zimage" | sudo tee "${WORK_TMP}/m2/zImage" >/dev/null
@@ -210,10 +210,12 @@ test_buildroot_case() {
   sudo test -s "${WORK_TMP}/c3/future_dir/secret.key" || { echo "FAIL: 0600 root file dropped!" >&2; exit 1; }
   [ ! -e "${WORK_TMP}/c3/dl" ] || { echo "FAIL: dl/ cache leaked!" >&2; exit 1; }
 
-  # Verify stale CI Docker rsysenv is replaced with clean PVE rsysenv, grubenv pre-seeded, & >= 200 MiB RR3 free space
+  # Verify stale CI Docker rsysenv is replaced with clean branded PVE rsysenv, grub.cfg branded, grubenv pre-seeded, & >= 200 MiB RR3 free space
   ! grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q 'DOCKER_RUNNER_STALE_MARKER' || { echo "FAIL: stale Docker rsysenv leaked!" >&2; exit 1; }
   grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^sys_mev=kvm$'
-  grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^rr_booting=Boot Type: \[UEFI\] \[SATA DoM\]$'
+  grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q '^rr_booting=Boot Type: \[UEFI\] \[SATA DoM\] | PVE KVM$'
+  grub-editenv "${WORK_TMP}/c1/boot/grub/rsysenv" list | grep -q 'rr-mini-pve'
+  grep -q 'rr-mini-pve (Buildroot)' "${WORK_TMP}/c1/boot/grub/grub.cfg"
   grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q '^next_entry=direct$'
   if [ "${kmajor}" -lt 5 ]; then
     ! grub-editenv "${WORK_TMP}/c1/boot/grub/grubenv" list | grep -q 'synoboot_satadom=.*synoboot_satadom=' || { echo "FAIL: duplicate synoboot_satadom in grubenv!" >&2; exit 1; }

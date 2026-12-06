@@ -26,7 +26,7 @@ flowchart LR
   W2 --> R2["GitHub Release\nbuildroot-rr-*-dsm-*"]
 ```
 
-- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入 3 项最小 PVE 修正（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`），上游新增 DSM 版本参数或顶层目录时无需同步改写脚本。
+- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入最小 PVE 优化（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`、`nomodeset video=efifb:off` 保持 PVE 控制台常驻显示 `rr-mini-pve` 信息、以及 `vmtools` + `hdddb` 消除虚拟盘兼容性警告），并随每次 Release 附带 32 GB 精简稀疏数据盘 `dsm-data-32g.qcow2`（~196 KB）。
 - **定时错峰 + Tag 隔离 + DRY 复用**：[build-mini-loader.yml](.github/workflows/build-mini-loader.yml) 与 [build-buildroot-loader.yml](.github/workflows/build-buildroot-loader.yml) 均为轻量入口，统一复用同一份生产级流水线 [_reusable-build.yml](.github/workflows/_reusable-build.yml)，彻底消除配置漂移；`mini-rr-*` 与 `buildroot-rr-*` 独立判断上游 RR / DSM（含 `Update X`）更新，互不覆盖。
 - **单平台极致裁剪（Buildroot 版）**：先执行上游 `menu.sh onePlatform` 并整目录保留 `RR3`（排除 `dl/`），再仅做两项定向瘦身（删未启用的另一套内核树 + 删未启用的非 `system: true` 插件），并预留 ≥ 256 MiB 空余空间满足 RR 重编需求（全零块在 PVE `local-lvm` 不占物理空间）。
 

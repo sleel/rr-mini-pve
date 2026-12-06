@@ -60,18 +60,25 @@ if [ ! -f "${USER_CONFIG_FILE}" ] || [ -z "$(readConfigMap "addons" "${USER_CONF
 fi
 [ -s "${USER_CONFIG_FILE}" ] || die "Upstream init.sh did not initialize ${USER_CONFIG_FILE}"
 
-# Inherit upstream init.sh default addons; only enforce vmtools and drop reboottoloader in mini mode
+# Inherit upstream init.sh default addons; enforce vmtools + hdddb (clears QEMU/3rd-party disk warnings),
+# and drop reboottoloader only in mini mode.
 initConfigKey "addons.vmtools" "" "${USER_CONFIG_FILE}"
+initConfigKey "addons.hdddb" "" "${USER_CONFIG_FILE}"
 if [ "${LOADER_EDITION}" = "mini" ]; then
   deleteConfigKey "addons.reboottoloader" "${USER_CONFIG_FILE}" || true
 fi
 
-# Minimal PVE overrides: compressed initrd, directboot, and mev=kvm so upstream boot.sh sets it natively
+# Minimal PVE overrides:
+# - rd-compressed=true & directboot=true & mev=kvm
+# - nomodeset + video=efifb:off: prevents 5.10 custom kernel (SA6400) efifb/DRM from wiping the GRUB
+#   info screen to a blank blinking cursor on PVE noVNC, keeping boot info permanently visible.
 writeConfigKey "rd-compressed" "true" "${USER_CONFIG_FILE}"
 writeConfigKey "directboot" "true" "${USER_CONFIG_FILE}"
-writeConfigKey "dsmlogo" "false" "${USER_CONFIG_FILE}"
+writeConfigKey "dsmlogo" "true" "${USER_CONFIG_FILE}"
 writeConfigKey "odp" "false" "${USER_CONFIG_FILE}"
 writeConfigKey "cmdline.mev" "kvm" "${USER_CONFIG_FILE}"
+writeConfigKey "cmdline.nomodeset" "" "${USER_CONFIG_FILE}"
+writeConfigKey "cmdline.video" "efifb:off" "${USER_CONFIG_FILE}"
 
 echo "=== [2/6] Selecting model: ${TARGET_MODEL} ==="
 /opt/rr/menu.sh modelMenu "${TARGET_MODEL}"
@@ -190,7 +197,10 @@ fi
 # Re-assert minimal PVE flags after reconfiguringV
 writeConfigKey "rd-compressed" "true" "${USER_CONFIG_FILE}"
 writeConfigKey "directboot" "true" "${USER_CONFIG_FILE}"
+writeConfigKey "dsmlogo" "true" "${USER_CONFIG_FILE}"
 writeConfigKey "cmdline.mev" "kvm" "${USER_CONFIG_FILE}"
+writeConfigKey "cmdline.nomodeset" "" "${USER_CONFIG_FILE}"
+writeConfigKey "cmdline.video" "efifb:off" "${USER_CONFIG_FILE}"
 
 echo "=== [4/6] Building patched zImage-dsm and initrd-dsm via upstream menu.sh make ==="
 /opt/rr/menu.sh make
@@ -230,11 +240,19 @@ PYEOF
 )"
 
 echo "${CMDLINE_BASE}" | grep -qw 'mev=kvm' || die "Expected mev=kvm in upstream boot.sh dsm_cmdline"
+echo "${CMDLINE_BASE}" | grep -qw 'nomodeset' || die "Expected nomodeset in upstream boot.sh dsm_cmdline"
+echo "${CMDLINE_BASE}" | grep -qw 'video=efifb:off' || die "Expected video=efifb:off in upstream boot.sh dsm_cmdline"
 echo "${CMDLINE_BASE}" | grep -q "syno_hw_version=${MODEL}" || die "Expected syno_hw_version=${MODEL} in dsm_cmdline"
 
-# Clean downloaded PAT cache and run upstream single-platform pruning for Buildroot edition
+# Clean downloaded PAT cache, write rr-mini-pve Buildroot branding banner (AddTips), and run onePlatform
 /opt/rr/menu.sh cleanCache || rm -rf "${PART3_PATH}/dl"
 if [ "${LOADER_EDITION}" = "buildroot" ]; then
+  cat <<'TIPSEOF' >"${PART3_PATH}/AddTips"
+================================================================
+ rr-mini-pve (Buildroot Single-Platform for Proxmox VE)
+ Repo: https://github.com/sleel/rr-mini-pve
+================================================================
+TIPSEOF
   echo "Running upstream menu.sh onePlatform..."
   /opt/rr/menu.sh onePlatform
 fi

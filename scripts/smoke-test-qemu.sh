@@ -166,6 +166,8 @@ run_boot_pass \
 # Case-insensitive match handles both x86 "Command line:" and "Kernel command line:"
 grep -iq 'command line:.*withefi' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing withefi" >&2; exit 1; }
 grep -iq 'command line:.*mev=kvm' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing mev=kvm" >&2; exit 1; }
+grep -iq 'command line:.*nomodeset' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing nomodeset" >&2; exit 1; }
+grep -iq 'command line:.*video=efifb:off' "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing video=efifb:off" >&2; exit 1; }
 grep -iq "command line:.*syno_hw_version=${MODEL}" "${LAST_SERIAL_LOG}" || { echo "ERROR: Kernel cmdline missing syno_hw_version=${MODEL}" >&2; exit 1; }
 if [ "${KVER_MAJOR:-4}" -lt 5 ]; then
   grep -iq 'command line:.*synoboot_satadom=' "${LAST_SERIAL_LOG}" || { echo "ERROR: 4.4 kernel cmdline missing synoboot_satadom" >&2; exit 1; }
