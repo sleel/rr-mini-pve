@@ -94,9 +94,10 @@ has_cks_for_ver() {
 
 get_latest_pat_ver() {
   local ver="$1"
-  local pj
-  pj="$(python3 "${WORK_PATH}/include/functions.py" getpats4mv -m "${MODEL}" -v "${ver}" 2>/dev/null || echo "{}")"
-  python3 - "${pj}" <<'PYEOF'
+  local attempt pj parsed
+  for attempt in 1 2 3; do
+    pj="$(python3 "${WORK_PATH}/include/functions.py" getpats4mv -m "${MODEL}" -v "${ver}" 2>/dev/null || echo "{}")"
+    parsed="$(python3 - "${pj}" <<'PYEOF'
 import json, sys
 try:
     data = json.loads(sys.argv[1])
@@ -108,6 +109,17 @@ def key(v):
     return [int(x) if x.isdigit() else x for x in v.replace("-", ".").split(".")]
 print(sorted(data.keys(), key=key, reverse=True)[0])
 PYEOF
+    )" || parsed=""
+    if [ -n "${parsed}" ]; then
+      echo "${parsed}"
+      return 0
+    fi
+    if [ "${attempt}" -lt 3 ]; then
+      echo "  -> Synology PAT query for ${MODEL} DSM ${ver} returned empty (attempt ${attempt}/3); retrying in $((attempt * 3))s..." >&2
+      sleep $((attempt * 3))
+    fi
+  done
+  return 1
 }
 
 sort_versions_desc() {

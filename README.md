@@ -5,8 +5,8 @@
 
 | 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.img.gz` 下载大小 | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
 |---|---|---|---|---|---|
-| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~640–800 MiB / **~320–450 MiB** | ~240–340 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
-| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~192–256 MiB / **~110–160 MiB** | ~75–110 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
+| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~820–860 MiB / **~490–530 MiB** | ~465–515 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
+| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~214 MiB / **~100–120 MiB** | ~90–100 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
 | *对比：官方全量 RR* | *—* | *3.5–3.6 GB / **~2.0–3.0 GB*** | *~1.2 GB* | *完整支持* | *完整保留* |
 
 两条生产线均并行构建 2 个机型：
@@ -65,3 +65,9 @@ cd rr-mini-pve
 
 ### 3. PVE 导入、回滚与验收
 详细 PVE 部署、零风险回滚、`Update X` 策略及 PVE 9 内存验收 SOP 见：[docs/RUNBOOK.md](docs/RUNBOOK.md)。安全与供应链规范见：[SECURITY.md](SECURITY.md)。
+
+---
+
+## 致谢
+- 上游引导核心：[RROrg/rr](https://github.com/RROrg/rr)
+- 本仓库架构审查、CI/CD 流水线与脚本由 **sleel** 与 **Google Antigravity** 协作构建。

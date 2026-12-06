@@ -147,10 +147,10 @@ jobs:
 
           if [ "${SHOULD_BUILD}" = "false" ]; then
             {
-              echo "### Upstream Check (${INPUT_EDITION}): Up to Date"
-              echo "- **Release Tag**: \`${RELEASE_TAG}\` (already published)"
-              echo "- **Upstream RR**: \`${RR_TAG}\`"
-              echo "- **Action**: Skipped build."
+              echo "### 上游版本检查（${INPUT_EDITION}）：已是最新"
+              echo "- **Release 标签**：\`${RELEASE_TAG}\`（已发布）"
+              echo "- **上游 RR 版本**：\`${RR_TAG}\`"
+              echo "- **执行动作**：跳过本次构建。"
             } >>"${GITHUB_STEP_SUMMARY}"
           fi
 
@@ -313,10 +313,10 @@ jobs:
 
           if [ "${EDITION}" = "buildroot" ]; then
             bash scripts/smoke-test-qemu.sh "dist/${IMG_NAME}" "work/build-meta.env" 150 buildroot "work/smoke-logs"
-            echo "SMOKE_TEST_STATUS='PASS (Dual-Pass QEMU OVMF: Direct DSM + RR Buildroot)'" >>work/build-meta.env
+            echo "SMOKE_TEST_STATUS='通过（双轮 QEMU OVMF：直启 DSM + RR Buildroot）'" >>work/build-meta.env
           else
             bash scripts/smoke-test-qemu.sh "dist/${IMG_NAME}" "work/build-meta.env" 120 direct "work/smoke-logs"
-            echo "SMOKE_TEST_STATUS='PASS (QEMU q35 + OVMF UEFI + AHCI SATA + virtio-balloon)'" >>work/build-meta.env
+            echo "SMOKE_TEST_STATUS='通过（QEMU q35 + OVMF UEFI + AHCI SATA + virtio-balloon）'" >>work/build-meta.env
           fi
 
       - name: Upload QEMU serial logs on failure
@@ -443,26 +443,26 @@ jobs:
           DS_FULL="${DSM_FULL_VER}"
 
           if [ "${EDITION}" = "buildroot" ]; then
-            TITLE="RR Buildroot Single-Platform (${RELEASE_TAG})"
-            HEADER="## RR Single-Platform Buildroot Loaders for Proxmox VE (Production Release)"
-            EDITION_DESC="Single-Platform Buildroot (\`directboot=true\`, supports DSM \`Update X\` / minor-version auto-repatch + 7681 menu)"
-            VERIFY_DESC="Partition fsck (\`fsck.vfat\` + \`e2fsck\`) + **Dual-Pass QEMU OVMF UEFI Boot Smoke Test PASSED (Direct DSM + RR Buildroot)**"
+            TITLE="RR Buildroot 单平台引导 (${RELEASE_TAG})"
+            HEADER="## Proxmox VE 专用 RR 单平台 Buildroot 引导（企业生产版）"
+            EDITION_DESC="单平台精简 Buildroot（默认 \`directboot=true\` 直启，完整支持 DSM \`Update X\` / 小版本在线更新自动重编与 7681 网页菜单）"
+            VERIFY_DESC="分区完整性校验（\`fsck.vfat\` + \`e2fsck\`）+ **双轮 QEMU OVMF UEFI 启动冒烟测试通过（直启 DSM + RR Buildroot）**"
           else
-            TITLE="RR Mini Direct-Boot (${RELEASE_TAG})"
-            HEADER="## RR Mini Direct-Boot Loaders for Proxmox VE (Production Release)"
-            EDITION_DESC="Jun-style Permanent GRUB Direct-Boot (UEFI/BIOS auto-detect, \`mev=kvm\`, \`rd-compressed=true\`)"
-            VERIFY_DESC="Partition fsck (\`fsck.vfat\` + \`e2fsck\`) + **Headless QEMU q35 + OVMF UEFI Boot Smoke Test PASSED**"
+            TITLE="RR Mini 纯直启引导 (${RELEASE_TAG})"
+            HEADER="## Proxmox VE 专用 RR Mini 纯直启引导（企业生产版）"
+            EDITION_DESC="Jun 风格永久 GRUB 直启（自动适配 UEFI / Legacy BIOS，内置 \`mev=kvm\` 与 \`rd-compressed=true\`）"
+            VERIFY_DESC="分区完整性校验（\`fsck.vfat\` + \`e2fsck\`）+ **无头 QEMU q35 + OVMF UEFI 启动冒烟测试通过**"
           fi
 
           cat <<EOF >release-notes.md
           ${HEADER}
 
-          - **Edition**: ${EDITION_DESC}
-          - **Upstream RR**: \`${RR_TAG}\`
-          - **Container Digest**: \`${SA_DOCKER}\`
-          - **CI Verification**: ${VERIFY_DESC}
+          - **引导版本**：${EDITION_DESC}
+          - **上游 RR 版本**：\`${RR_TAG}\`
+          - **构建容器摘要**：\`${SA_DOCKER}\`
+          - **CI 自动验证**：${VERIFY_DESC}
 
-          | Model | DSM Version | Kernel | \`virtio_balloon\` | UEFI Boot Smoke Test | Disk Size | \`.img.gz\` | Artifact |
+          | 机型 | DSM 版本 | 内核 | \`virtio_balloon\` | UEFI 启动冒烟测试 | 虚拟盘 / 实际占用 | \`.img.gz\` 大小 | 镜像文件名 |
           |---|---|---|---|---|---|---|---|
           EOF
 
@@ -470,49 +470,59 @@ jobs:
             # shellcheck source=/dev/null
             # shellcheck disable=SC2154
             source "${META}"
+            case "${VIRTIO_BALLOON_STATUS}" in
+              module*) BALLOON_CN="已内置模块（\`initrd-dsm\` 含 \`virtio_balloon.ko\`）" ;;
+              built-in*) BALLOON_CN="内核内置（已编入 \`zImage-dsm\`）" ;;
+              *) BALLOON_CN="未包含（4.4 官方内核预期表现）" ;;
+            esac
             if [ "${EDITION}" = "buildroot" ]; then
-              DISK_COL="${FINAL_IMG_MB} MiB (~${STAGED_P3_MB} MiB RR3)"
+              DISK_COL="${FINAL_IMG_MB} MiB（RR3 约 ${STAGED_P3_MB} MiB）"
             else
               DISK_COL="${FINAL_IMG_MB} MiB"
             fi
-            echo "| **${MODEL}** (\`${PLATFORM}\`) | \`${DSM_FULL_VER}\` | \`${KVER}\` (\`${KERNEL}\`) | ${VIRTIO_BALLOON_STATUS} | ${SMOKE_TEST_STATUS} | ${DISK_COL} | ${GZ_MB} MiB | \`${ARTIFACT_FILE}\` |" >>release-notes.md
+            echo "| **${MODEL}** (\`${PLATFORM}\`) | \`${DSM_FULL_VER}\` | \`${KVER}\` (\`${KERNEL}\`) | ${BALLOON_CN} | ${SMOKE_TEST_STATUS} | ${DISK_COL} | ${GZ_MB} MiB | \`${ARTIFACT_FILE}\` |" >>release-notes.md
           done
 
           if [ "${SA_VER}" != "${DS_VER}" ]; then
             TOP_VER="$(printf '%s\n%s\n' "${SA_VER}" "${DS_VER}" | sort -rV | awk 'NR==1{v=$0} END{print v}')"
             if [ "${TOP_VER}" = "${DS_VER}" ]; then
-              ALIGN_REASON="\`SA6400\` (\`custom\`) built on DSM \`${SA_FULL}\` because upstream \`rr-cks\` custom kernel for DSM \`${DS_VER}\` is not yet published, while \`DS920+\` (\`official\`) built on DSM \`${DS_FULL}\`."
+              ALIGN_REASON="\`SA6400\`（\`custom\`）当前构建于 DSM \`${SA_FULL}\`（上游 \`rr-cks\` 尚未发布 DSM \`${DS_VER}\` 对应的自定义内核），而 \`DS920+\`（\`official\`）构建于 DSM \`${DS_FULL}\`。"
             else
-              ALIGN_REASON="\`SA6400\` (\`custom\`) built on DSM \`${SA_FULL}\`, while \`DS920+\` (\`official\`) built on DSM \`${DS_FULL}\` (highest available buildable DSM release for each model)."
+              ALIGN_REASON="\`SA6400\`（\`custom\`）构建于 DSM \`${SA_FULL}\`，\`DS920+\`（\`official\`）构建于 DSM \`${DS_FULL}\`（均已自动选取各自当前最新可下载构建的 DSM 版本）。"
             fi
             cat <<EOF >>release-notes.md
 
-          > **Note on DSM Version Alignment**: ${ALIGN_REASON}
+          > **DSM 版本差异说明**：${ALIGN_REASON}
           EOF
           fi
 
           if [ "${EDITION}" = "buildroot" ]; then
             cat <<'EOF' >>release-notes.md
 
-          ### DSM Online Update Behavior
-          - First boot jumps straight into DSM (`next_entry=direct`).
-          - After installing a DSM `Update X` or minor update inside DSM Control Panel, the next reboot enters RR Buildroot once, automatically repatches `zImage-dsm` & `initrd-dsm`, and returns to `directboot`.
-          - On PVE `local-lvm` thin storage (`discard=on`), actual SSD consumption is roughly the real payload size (~320–450 MiB).
+          ### DSM 在线更新与空间说明
+          - **首次直启**：镜像已预置 `next_entry=direct`，首次开机会直接引导进入 DSM，无需等待菜单。
+          - **在线更新**：在 DSM 控制面板安装 `Update X` 安全补丁或小版本更新后，下次重启会自动进入一次 RR Buildroot 重新打补丁（`zImage-dsm` / `initrd-dsm`），完成后自动恢复 `directboot` 直启。
+          - **7681 配置菜单**：需要调整配置时，可在 DSM SSH 中执行 `sudo /usr/bin/loader-reboot.sh "config"` 重启进入 7681 网页配置终端。
+          - **实际硬盘占用**：在 PVE `local-lvm` 精简置备存储（开启 `discard=on`）上，空白预留区不占物理空间，实际落盘仅约 **490–530 MiB**（对比官方全量 RR 约 2.0 GB 节省 ~1.5 GB）。
           EOF
           else
             cat <<'EOF' >>release-notes.md
 
-          ### Production Upgrade Notice
-          - Because this mini image omits the RR Buildroot recovery OS, **do NOT trigger major DSM kernel updates directly inside DSM Control Panel** without first replacing the boot disk with a matching new Release image.
-          - Take a PVE snapshot before applying minor `Update X` patches.
+          ### 生产环境升级注意事项
+          - 本 Mini 精简版移除了 RR Buildroot 系统以实现极致体积（PVE 实际落盘仅约 **100–120 MiB**），**请勿直接在 DSM 控制面板中执行跨版本或涉及内核变动的升级**，升级前应先替换为匹配的新版 Release 引导盘。
+          - 应用纯用户态 `Update X` 小补丁前，建议先在 PVE 中创建虚拟机快照。
+          - 开机 1 秒 GRUB 菜单内按方向键可手动进入 `Junior`（重装）或 `Recovery`（恢复）模式。
           EOF
           fi
 
           cat <<'EOF' >>release-notes.md
 
-          ### PVE Import Example
+          ### Proxmox VE 校验与导入示例
           ```bash
+          # 1. 下载 SHA256SUMS.txt 与目标 .img.gz 后先核对完整性
           sha256sum -c SHA256SUMS.txt --ignore-missing
+
+          # 2. 解压并导入为虚拟机磁盘（替换 <VMID> 与 <STORAGE>，如 local-lvm）
           gzip -dc <FILE.img.gz> > /tmp/rr-boot.img
           qm importdisk <VMID> /tmp/rr-boot.img <STORAGE>
           rm -f /tmp/rr-boot.img
