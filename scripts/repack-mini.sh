@@ -80,9 +80,10 @@ FINAL_IMG_MB=$((TOTAL_BYTES / 1048576))
 
 echo "Target P3 size: ${P3_MB} MiB -> Total mini image size: ${FINAL_IMG_MB} MiB"
 
-echo "=== [3/5] Resizing MBR Partition 3 & truncating mini image ==="
-printf '%s,%s,83\n' "${P3_START}" "${P3_SECTORS}" | sfdisk --no-reread --force -N 3 "${OUT_IMG}"
+echo "=== [3/5] Resizing mini image & MBR Partition 3 ==="
+# Resize backing file FIRST so sfdisk allows both shrinking and growing beyond base grub.img size (MBR lives in sector 0)
 truncate -s "${TOTAL_BYTES}" "${OUT_IMG}"
+printf '%s,%s,83\n' "${P3_START}" "${P3_SECTORS}" | sfdisk --no-reread --force -N 3 "${OUT_IMG}"
 
 echo "=== [4/5] Formatting RR3 & populating minimal direct-boot partitions ==="
 LOOP_DST="$(sudo losetup -P -f --show "${OUT_IMG}")"

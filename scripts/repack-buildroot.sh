@@ -159,9 +159,10 @@ FINAL_IMG_MB=$((TOTAL_BYTES / 1048576))
 
 echo "Staged payload: ${STAGE_MB} MiB -> Target P3: ${P3_MB} MiB -> Total virtual disk: ${FINAL_IMG_MB} MiB"
 
-echo "=== [3/5] Resizing MBR Partition 3 & truncating image ==="
-printf '%s,%s,83\n' "${P3_START}" "${P3_SECTORS}" | sfdisk --no-reread --force -N 3 "${OUT_IMG}"
+echo "=== [3/5] Resizing image & MBR Partition 3 ==="
+# Resize backing file FIRST so sfdisk allows both shrinking and growing beyond base grub.img size (MBR lives in sector 0)
 truncate -s "${TOTAL_BYTES}" "${OUT_IMG}"
+printf '%s,%s,83\n' "${P3_START}" "${P3_SECTORS}" | sfdisk --no-reread --force -N 3 "${OUT_IMG}"
 
 echo "=== [4/5] Formatting RR3, copying partitions & updating first-boot directboot grubenv ==="
 LOOP_DST="$(sudo losetup -P -f --show "${OUT_IMG}")"
