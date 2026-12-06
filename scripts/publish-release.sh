@@ -13,6 +13,7 @@ RR_TAG="${RR_TAG:?RR_TAG is required}"
 BUILD_SHA="${BUILD_SHA:-local}"
 RUN_URL="${RUN_URL:-https://github.com/sleel/rr-mini-pve}"
 DRY_RUN="${DRY_RUN:-false}"
+export EDITION TARGET_MODEL RELEASE_TAG RR_TAG BUILD_SHA RUN_URL
 
 case "${EDITION}" in
   buildroot|mini) ;;
