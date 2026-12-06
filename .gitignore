@@ -1,0 +1,11 @@
+# Temporary build outputs
+work/
+dist/
+rr/
+*.img
+*.img.gz
+*.img.zip
+*.sha256
+*.log
+.DS_Store
+Thumbs.db

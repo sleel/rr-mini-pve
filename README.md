@@ -1,0 +1,67 @@
+# rr-mini-pve
+
+面向 **Proxmox VE (KVM)** 的企业生产级精简群晖引导 CI/CD 构建仓库。  
+基于上游 [RROrg/rr](https://github.com/RROrg/rr) 官方容器自动编译，提供**两条完全独立、支持定时自动检测与手动触发的 GitHub Actions 生产线**，便于在 32GB 小硬盘 PVE 宿主机上并行评估并长期稳定使用：
+
+| 生产线（Workflow） | Release Tag 前缀 | 虚拟盘 / PVE `local-lvm` 实际落盘 | `.img.gz` 下载大小 | DSM `Update X` / 小版本在线升级 | 7681 菜单 |
+|---|---|---|---|---|---|
+| **1. Buildroot 单平台版**（推荐日常长期用）<br>`build-buildroot-loader.yml` | `buildroot-rr-*` | ~640–800 MiB / **~320–450 MiB** | ~240–340 MiB | **完整支持**（更新后自动过一次 Buildroot 重打补丁，平时 `directboot` 直启） | 完整保留 |
+| **2. Mini 纯直启版**（Jun 风格极致精简）<br>`build-mini-loader.yml` | `mini-rr-*` | ~192–256 MiB / **~110–160 MiB** | ~75–110 MiB | 仅支持纯用户态 `Update X`；动内核/版本升级走换盘 | 无（保留 GRUB `Junior`/`Recovery`） |
+| *对比：官方全量 RR* | *—* | *3.5–3.6 GB / **~2.0–3.0 GB*** | *~1.2 GB* | *完整支持* | *完整保留* |
+
+两条生产线均并行构建 2 个机型：
+- **SA6400**（`epyc7002`，Linux `5.10.55`，强制 `custom` 内核 + `virtio_balloon` 硬门禁，解决 PVE 宿主机与 DSM 内存显示不一致问题）
+- **DS920+**（`geminilake`，Linux `4.4.302`，`official` 内核，备用/对比）
+
+---
+
+## 两条流水线如何协同（互不冲突）
+
+```mermaid
+flowchart LR
+  S1["Schedule: Mon 04:00 UTC+8\nor Manual Dispatch"] --> W1["build-mini-loader.yml\nSA6400 custom + DS920+ official\nQEMU OVMF Single-Pass Test"]
+  W1 --> R1["GitHub Release\nmini-rr-*-dsm-*"]
+
+  S2["Schedule: Mon 04:30 UTC+8\nor Manual Dispatch"] --> W2["build-buildroot-loader.yml\nSA6400 custom + DS920+ official\nQEMU OVMF Dual-Pass Test\n(Direct DSM + RR Buildroot)"]
+  W2 --> R2["GitHub Release\nbuildroot-rr-*-dsm-*"]
+```
+
+- **零漂移上游委托设计**：编译、默认插件、平台内核参数生成（直接执行上游 `boot.sh`）以及单平台初步清理（`menu.sh onePlatform`）全部委托给同版本 `wjz304/rr:<tag>` 官方容器原生脚本；本仓库仅注入 3 项最小 PVE 修正（`mev=kvm`、`withefi`、缩盘后 `dom_szmax`），上游新增 DSM 版本参数或顶层目录时无需同步改写脚本。
+- **定时错峰 + Tag 隔离 + DRY 复用**：[build-mini-loader.yml](.github/workflows/build-mini-loader.yml) 与 [build-buildroot-loader.yml](.github/workflows/build-buildroot-loader.yml) 均为轻量入口，统一复用同一份生产级流水线 [_reusable-build.yml](.github/workflows/_reusable-build.yml)，彻底消除配置漂移；`mini-rr-*` 与 `buildroot-rr-*` 独立判断上游 RR / DSM（含 `Update X`）更新，互不覆盖。
+- **单平台极致裁剪（Buildroot 版）**：先执行上游 `menu.sh onePlatform` 并整目录保留 `RR3`（排除 `dl/`），再仅做两项定向瘦身（删未启用的另一套内核树 + 删未启用的非 `system: true` 插件），并预留 ≥ 256 MiB 空余空间满足 RR 重编需求（全零块在 PVE `local-lvm` 不占物理空间）。
+
+---
+
+## 企业生产级质量与安全保障
+
+- **最小权限 & 防注入**：所有工作流顶层 `permissions: {}`，复用流水线内仅 `release` Job 持有 `contents: write`；所有参数经 `env:` 传递 + 正则白名单校验，无 `${{ }}` 脚本插值。
+- **原子化发布 & 供应链溯源**：下载上游 RR 镜像时自动核对上游 `sha256sum`（若存在）并带 3 次 `docker pull` 重试；Release 先以 `--draft` 创建、全部资产校验与上传完毕后再原子切为正式发布，同步产出 `SHA256SUMS.txt` 与 `build-manifest.json`（含不可变容器 `RepoDigest`）。
+- **`virtio_balloon` 质量门禁**：`SA6400 (custom)` 自动对 `initrd-dsm` 和 `zImage-dsm` 做二进制级检测，未检出直接阻断发布（支持手动 `allow_missing_balloon` 应急覆盖）。
+- **真实 QEMU OVMF UEFI 启动冒烟测试**：
+  - Mini 版：单轮验证 `OVMF UEFI` → `GRUB` → `RR3` → `zImage-dsm` + `initrd-dsm` + `withefi`/`mev=kvm` 参数移交；
+  - Buildroot 版：**双轮验证**——第 1 轮验证预置 `next_entry=direct` 直进 DSM 内核，第 2 轮验证自动回落启动 `bzImage-rr` + `initrd-rr`（Buildroot 系统本体）正常；任一轮失败自动上传完整串口日志 `smoke-logs-*` 供排障。
+- **代码变更门禁**：每次 `push`/`PR` 由 [ci-lint.yml](.github/workflows/ci-lint.yml) 自动执行 CRLF 防护、`bash -n`、`shellcheck`、`yamllint`、`actionlint` 以及覆盖 Mini 与 Buildroot 双打包脚本的离线单元测试。
+
+---
+
+## 快速上线
+
+### 1. 克隆或同步到 GitHub 仓库
+```bash
+git clone https://github.com/sleel/rr-mini-pve.git
+cd rr-mini-pve
+```
+
+### 2. 手动触发或等待每周定时构建
+打开仓库 **Actions**，可分别手动运行：
+- **Build Single-Platform Buildroot DSM Loaders (PVE)**（产出 `buildroot-rr-*`）
+- **Build Mini Direct-Boot DSM Loaders (PVE)**（产出 `mini-rr-*`）
+
+两者的手动参数一致：
+- `dsm_version`：默认 `latest`（自动追最新可构建版本；可按需填 `7.3` / `7.2`）
+- `rr_tag`：默认 `latest`
+- `force_build`：手动默认 `true`
+- `allow_missing_balloon`：默认 `false`
+
+### 3. PVE 导入、回滚与验收
+详细 PVE 部署、零风险回滚、`Update X` 策略及 PVE 9 内存验收 SOP 见：[docs/RUNBOOK.md](docs/RUNBOOK.md)。安全与供应链规范见：[SECURITY.md](SECURITY.md)。

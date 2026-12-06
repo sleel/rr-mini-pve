@@ -1,0 +1,46 @@
+name: Build Mini Direct-Boot DSM Loaders (PVE)
+
+on:
+  schedule:
+    # Weekly check on Monday 04:00 UTC+8 (Sunday 20:00 UTC)
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      dsm_version:
+        description: 'DSM version (latest = auto-track newest; or pin X.Y e.g. 7.4 / 7.3 / 7.2)'
+        required: false
+        default: 'latest'
+        type: string
+      rr_tag:
+        description: 'Upstream RROrg/rr release tag (latest = newest release)'
+        required: false
+        default: 'latest'
+        type: string
+      force_build:
+        description: 'Force rebuild even if this Release tag already exists'
+        required: false
+        default: true
+        type: boolean
+      allow_missing_balloon:
+        description: 'Allow SA6400 build to pass even if virtio_balloon is not detected (emergency override)'
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: build-mini-loader-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/_reusable-build.yml
+    with:
+      edition: 'mini'
+      dsm_version: ${{ inputs.dsm_version || 'latest' }}
+      rr_tag: ${{ inputs.rr_tag || 'latest' }}
+      force_build: ${{ inputs.force_build == true }}
+      allow_missing_balloon: ${{ inputs.allow_missing_balloon == true }}

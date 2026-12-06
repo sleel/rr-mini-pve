@@ -1,0 +1,72 @@
+name: CI Lint & Repack Unit Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: LF Guard, ShellCheck, Yamllint, Actionlint & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enforce LF line endings on scripts & workflows
+        run: |
+          set -euo pipefail
+          if grep -rn $'\r' scripts/ .github/; then
+            echo "ERROR: CRLF line endings detected in scripts/ or .github/" >&2
+            exit 1
+          fi
+
+      - name: Install lint & filesystem tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            shellcheck yamllint util-linux fdisk dosfstools e2fsprogs gzip curl grub2-common
+
+      - name: Check bash syntax & ShellCheck
+        run: |
+          set -euo pipefail
+          for f in scripts/*.sh; do
+            echo "Checking ${f}..."
+            bash -n "${f}"
+          done
+          shellcheck -S warning scripts/*.sh
+
+      - name: Validate YAML syntax with yamllint
+        run: |
+          set -euo pipefail
+          yamllint -d "{extends: relaxed, rules: {line-length: disable, truthy: disable}}" .github/
+
+      - name: Validate GitHub Actions workflows with actionlint
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          AL_DIR="$(mktemp -d)"
+          trap 'rm -rf "${AL_DIR}"' EXIT
+          gh release download --repo rhysd/actionlint \
+            --dir "${AL_DIR}" \
+            --pattern 'actionlint_*_linux_amd64.tar.gz' \
+            --pattern 'actionlint_*_checksums.txt'
+          (cd "${AL_DIR}" && sha256sum --ignore-missing -c actionlint_*_checksums.txt)
+          tar -xzf "${AL_DIR}"/actionlint_*_linux_amd64.tar.gz -C "${AL_DIR}" actionlint
+          "${AL_DIR}/actionlint" -color
+
+      - name: Run offline unit tests for mini & buildroot repack scripts
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh
+          bash scripts/test-repack-unit.sh
